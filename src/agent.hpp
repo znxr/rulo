@@ -91,7 +91,7 @@ struct Agent {
             if (!effort.empty()) a.insert(a.end(), {"-c", "model_reasoning_effort=" + jstr(effort)});
             a.insert(a.end(), {"-c", web ? "web_search=\"live\"" : "web_search=\"disabled\"", "-"});
         }
-        if (socket.empty()) note('e', "XDG_RUNTIME_DIR is not set, so the assistant can't reach this window");
+        if (socket.empty()) note('e', "The assistant can't reach this window: no folder for live connections");
         else if (!job.start(a, text, home)) note('e', string(a[0]) + " is not installed or not in PATH. Click its name above to choose another assistant");
     }
     void request() {

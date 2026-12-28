@@ -1,24 +1,51 @@
-CXX = $(or $(shell command -v ftlc),$(HOME)/.ftlc/bin/ftlc)
-CXXFLAGS = -std=c++23 -O3 -Wno-int-division
 PREFIX = $(HOME)/.local
-FTLC = https://rysana.com/ftlc/releases/0.5.1/ftlc-x64-linux
-FTLC_SHA256 = 13efc47f86116ba380c9990bad8af4bde88172cb98058be9ff5fe60965a821ec
+TOOLS = $(HOME)/.ftlc/bin
+FLAGS = -std=c++23 -O3
+VERSION = $(shell sed -n 's/^.define RULO_VERSION "\(.*\)"/\1/p' src/update.hpp)
+SOURCES = $(wildcard src/*.hpp)
+ZIG = $(or $(shell command -v zig),$(TOOLS)/zig/zig)
+WINDOWS = $(ZIG) c++ -target x86_64-windows-gnu -march=haswell $(FLAGS) -s -D_FILE_OFFSET_BITS=64 -D_USE_MATH_DEFINES -Wl,--stack,125829120
+WINDOWS_LIBS = -lws2_32 -ldwmapi -lgdi32 -luser32
 
-rulo: src/main.cpp $(wildcard src/*.hpp)
+ifeq ($(shell uname -s),Darwin)
+SDK = $(shell xcrun --show-sdk-path)
+CXX = $(ZIG) c++ -target aarch64-macos.13.0
+CXXFLAGS = $(FLAGS) -s -x objective-c++ -fobjc-arc -F$(SDK)/System/Library/Frameworks -idirafter $(SDK)/usr/include -L$(SDK)/usr/lib -Wl,-stack_size,0x7800000 -framework Cocoa -framework IOSurface -framework QuartzCore
+else
+CXX = $(or $(shell command -v ftlc),$(TOOLS)/ftlc)
+CXXFLAGS = $(FLAGS) -Wno-int-division
+endif
+
+rulo: src/main.cpp $(SOURCES)
 	$(CXX) $(CXXFLAGS) -o $@ src/main.cpp
 
+rulo.exe: src/main.cpp $(SOURCES) $(wildcard packaging/rulo.*)
+	$(WINDOWS) -mwindows -o $@ src/main.cpp packaging/rulo.rc $(WINDOWS_LIBS)
+
 compiler:
-	mkdir -p $(HOME)/.ftlc/bin
-	curl -fsSL --proto =https -o $(HOME)/.ftlc/bin/ftlc.new $(FTLC)
-	echo "$(FTLC_SHA256)  $(HOME)/.ftlc/bin/ftlc.new" | sha256sum -c
-	chmod 755 $(HOME)/.ftlc/bin/ftlc.new
-	mv $(HOME)/.ftlc/bin/ftlc.new $(HOME)/.ftlc/bin/ftlc
+	sh packaging/compiler.sh $(TOOLS)
 
 test: rulo
 	mkdir -p tests/out
 	$(CXX) $(CXXFLAGS) -o tests/out/test tests/test.cpp
 	tests/out/test
 	sh tests/cli.sh
+
+test.exe: tests/test.cpp $(SOURCES)
+	mkdir -p tests/out
+	$(WINDOWS) -o tests/out/test.exe tests/test.cpp $(WINDOWS_LIBS)
+
+bench: tests/bench.cpp $(SOURCES)
+	mkdir -p tests/out
+	$(CXX) $(CXXFLAGS) -o tests/out/bench tests/bench.cpp
+	tests/out/bench
+
+bench.exe: tests/bench.cpp $(SOURCES)
+	mkdir -p tests/out
+	$(WINDOWS) -o tests/out/bench.exe tests/bench.cpp $(WINDOWS_LIBS)
+
+Rulo.app: rulo $(wildcard packaging/*)
+	sh packaging/app.sh $(VERSION)
 
 install: rulo
 	install -Dm755 rulo $(PREFIX)/bin/rulo
@@ -29,4 +56,4 @@ install: rulo
 default: install
 	xdg-mime default rulo.desktop text/csv text/tab-separated-values application/vnd.openxmlformats-officedocument.spreadsheetml.sheet application/vnd.oasis.opendocument.spreadsheet
 
-.PHONY: compiler test install default
+.PHONY: compiler test test.exe bench bench.exe install default

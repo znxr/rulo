@@ -9,7 +9,7 @@
 #define STR(v, i) string v; { Value t_ = arg(a, x, i); if (t_.t == Err) return t_; v = show(t_); }
 #define LIST(v, from, count) vector<double> v; { vector<Node> k_(a.begin() + (from), a.begin() + (count)); Value e_ = numbers(k_, x, [&](double d) { v.push_back(d); }); if (e_.t) return e_; }
 #define MATH(name, expr) {name, "number", 1, FN { NUM(v, 0); return num(expr); }}
-#define PART(name, expr) {name, "date", 1, FN { NUM(v, 0); int y, m, d; civil(int(floor(v)), y, m, d); long s = std::lround((v - floor(v)) * 86400); (void)s; return num(expr); }}
+#define PART(name, expr) {name, "date", 1, FN { NUM(v, 0); int y, m, d; civil(int(floor(v)), y, m, d); i64 s = std::lround((v - floor(v)) * 86400); (void)s; return num(expr); }}
 
 inline Value arg(Args &a, Ctx &x, size_t i) { return i < a.size() ? eval(a[i], x) : Value{}; }
 inline bool truth(const Value &v) { return v.t == Str ? upper(v.s) == "TRUE" : v.n != 0; }
@@ -66,7 +66,7 @@ inline string textFmt(const Value &val, const string &f) {
     string u = upper(f), out;
     if (u.find_first_of("YDHS") != string::npos || u.find("MM") != string::npos) {
         int y, m, d;
-        long s = std::lround((v - floor(v)) * 86400);
+        i64 s = std::lround((v - floor(v)) * 86400);
         civil(int(floor(v)), y, m, d);
         bool time = false, pm = u.find("AM/PM") != string::npos;
         for (size_t i = 0; i < u.size();) {
@@ -166,7 +166,7 @@ template <class F> Tally split(int from, int to, F f) {
     Tally t[parts];
     if (hasForm || to - from < 50000) { f(from, to, t[0]); return t[0]; }
     std::atomic<int> next = 0;
-    parallel(cores(), [&](int) { for (int i; (i = next++) < parts;) f(from + long(to - from) * i / parts, from + long(to - from) * (i + 1) / parts, t[i]); });
+    parallel(cores(), [&](int) { for (int i; (i = next++) < parts;) f(from + i64(to - from) * i / parts, from + i64(to - from) * (i + 1) / parts, t[i]); });
     for (int i = 1; i < parts; i++) t[0].add(t[i]);
     return t[0];
 }
@@ -451,7 +451,7 @@ inline const Fn fns[] = {
     {"COLUMN", "[reference]", 0, FN { Area r; return num((a.size() && area(a[0], x, r) ? r.c0 : x.c) + 1); }},
     {"ROWS", "range", 1, FN { return size(a, x, true); }},
     {"COLUMNS", "range", 1, FN { return size(a, x, false); }},
-    {"ADDRESS", "row, column", 2, FN { NUM(r, 0); NUM(c, 1); return r < 1 || c < 1 || c > MaxCols ? err("#VALUE!") : str("$" + colName(c - 1) + "$" + std::to_string(long(r))); }},
+    {"ADDRESS", "row, column", 2, FN { NUM(r, 0); NUM(c, 1); return r < 1 || c < 1 || c > MaxCols ? err("#VALUE!") : str("$" + colName(c - 1) + "$" + std::to_string(i64(r))); }},
     {"LEN", "text", 1, FN { STR(s, 0); return num(chars(s)); }},
     {"LEFT", "text, [count]", 1, FN { STR(s, 0); OPT(n, 1, 1); return n < 0 ? err("#VALUE!") : str(s.substr(0, offset(s, n))); }},
     {"RIGHT", "text, [count]", 1, FN { STR(s, 0); OPT(n, 1, 1); size_t l = chars(s); return n < 0 ? err("#VALUE!") : str(s.substr(offset(s, n > l ? 0 : l - size_t(n)))); }},

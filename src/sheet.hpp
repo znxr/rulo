@@ -18,19 +18,36 @@
 #include <thread>
 #include <unordered_set>
 #include <vector>
-#include <sys/mman.h>
 
 using std::string, std::string_view, std::vector;
 using u8 = uint8_t;
 using u16 = uint16_t;
 using u32 = uint32_t;
 using u64 = uint64_t;
+using i64 = int64_t;
+#include "os.hpp"
 
 constexpr int MaxCols = 16384, MaxRows = 100000000;
 
 inline int cores() { static int n = std::clamp<int>(std::thread::hardware_concurrency(), 1, 8); return n; }
+#ifdef __APPLE__
+struct Thread {
+    pthread_t id;
+    template <class F> Thread(F f, int i) {
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, 120 << 20);
+        auto job = new auto([f, i] { f(i); });
+        if (pthread_create(&id, &a, [](void *p) -> void * { auto j = (decltype(job))p; (*j)(); delete j; return nullptr; }, job)) { fputs("rulo: out of memory\n", stderr); _Exit(1); }
+        pthread_attr_destroy(&a);
+    }
+    void join() { pthread_join(id, nullptr); }
+};
+#else
+using Thread = std::thread;
+#endif
 template <class F> void parallel(int n, F f) {
-    vector<std::thread> t;
+    vector<Thread> t;
     for (int i = 1; i < n; i++) t.emplace_back(f, i);
     f(0);
     for (auto &x : t) x.join();
@@ -175,7 +192,7 @@ inline Book B;
 inline std::atomic<bool> hasForm = false;
 inline u16 lookId(Look l) {
     auto i = std::find(B.looks.begin(), B.looks.end(), l) - B.looks.begin();
-    if (i == (long)B.looks.size()) { if (i > 65535) return 0; B.looks.push_back(l); B.lined |= l.rim != Look{}.rim; }
+    if (i == (i64)B.looks.size()) { if (i > 65535) return 0; B.looks.push_back(l); B.lined |= l.rim != Look{}.rim; }
     return i;
 }
 
@@ -305,13 +322,13 @@ inline string fixed(double v, int dec, bool group) {
 inline string general(double v, int prec = 15) { char b[40]; snprintf(b, sizeof b, "%.*g", prec, v == 0 ? 0 : v); return b; }
 inline string dateStr(double v, bool time) {
     if (v < -600000 || v > 2958466) return general(v);
-    long sec = std::lround(v * 86400);
+    i64 sec = std::llround(v * 86400);
     int day = int(floor(sec / 86400.0)), y, m, d;
-    sec -= long(day) * 86400;
+    sec -= i64(day) * 86400;
     civil(day, y, m, d);
     char b[64];
     int n = snprintf(b, sizeof b, "%04d-%02d-%02d", y, m, d);
-    if (time) snprintf(b + n, sizeof b - n, " %02ld:%02ld:%02ld", sec / 3600, sec / 60 % 60, sec % 60);
+    if (time) snprintf(b + n, sizeof b - n, " %02d:%02d:%02d", int(sec / 3600), int(sec / 60 % 60), int(sec % 60));
     return b;
 }
 inline string show(const Value &v, u8 fmt = General, int dec = 2) {
@@ -353,7 +370,7 @@ inline bool scanRef(const char *&p, Ref &r) {
     const char *mark = q;
     if (*q == '$') { r.ar = true; q++; }
     if (digit(*q)) {
-        long v = 0;
+        i64 v = 0;
         while (digit(*q) && v <= MaxRows) v = v * 10 + *q++ - '0';
         if (v < 1 || v > MaxRows) return false;
         r.r = v - 1;

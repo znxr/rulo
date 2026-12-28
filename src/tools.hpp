@@ -80,7 +80,7 @@ inline string jstr(string_view s) {
     return o + '"';
 }
 
-inline long seen = 0;
+inline i64 seen = 0;
 inline string picked;
 
 inline int addSheet(string name) {
@@ -155,7 +155,7 @@ inline bool sortRows(int sh, int from, int c, bool down) {
     vector<Key> keys(n);
     std::deque<string> texts;
     int parts = hasForm || n < 50000 ? 1 : cores();
-    auto edge = [&](int i) { return long(n) * i / parts; };
+    auto edge = [&](int i) { return i64(n) * i / parts; };
     auto cmp = [](const Key &a, const Key &b) {
         if (a.t != b.t) return a.t < b.t ? -1 : 1;
         if (a.t == Num || a.t == Bool) return (a.n > b.n) - (a.n < b.n);
@@ -274,7 +274,7 @@ inline Area areaArg(const Json &a, const char *key) {
     if (z.c0 == 0 && z.c1 >= MaxCols - 1) z.c1 = cols - 1;
     if (z.r1 >= rowLimit(sh)) z.r1 = std::max(z.r0, rows - 1);
     if (z.r0 >= rowLimit(sh) || z.c1 >= MaxCols) refuse("That is outside the sheet");
-    if (long(z.r1 - z.r0 + 1) * (z.c1 - z.c0 + 1) > 2000000) refuse("That range is too large. Use up to 2 million cells");
+    if (i64(z.r1 - z.r0 + 1) * (z.c1 - z.c0 + 1) > 2000000) refuse("That range is too large. Use up to 2 million cells");
     return z;
 }
 inline string areaStr(const Area &a) { return refStr({a.c0, a.r0}) + ":" + refStr({a.c1, a.r1}); }

@@ -1,13 +1,11 @@
 #pragma once
 #include "functions.hpp"
-#include <fcntl.h>
 #include <map>
-#ifdef __SSE2__
+#if defined __SSE2__
 #include <emmintrin.h>
+#elif defined __ARM_NEON
+#include <arm_neon.h>
 #endif
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 struct Scan {
     const char *buf;
@@ -16,11 +14,17 @@ struct Scan {
     u64 bits = 0;
     u64 load(size_t b) const {
         u64 m = 0;
-#ifdef __SSE2__
+#if defined __SSE2__
         for (int k = 0; k < 4; k++) {
             __m128i v = _mm_loadu_si128((const __m128i *)(buf + b * 64 + k * 16));
             m |= u64(u32(_mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8(delim)), _mm_cmpeq_epi8(v, _mm_set1_epi8('\n')))))) << k * 16;
         }
+#elif defined __ARM_NEON
+        auto p = (const u8 *)buf + b * 64;
+        const uint8x16_t bit = vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201)), d = vdupq_n_u8(delim), n = vdupq_n_u8('\n');
+        auto hit = [&](int k) { uint8x16_t v = vld1q_u8(p + k); return vandq_u8(vorrq_u8(vceqq_u8(v, d), vceqq_u8(v, n)), bit); };
+        uint8x16_t v = vpaddq_u8(vpaddq_u8(hit(0), hit(16)), vpaddq_u8(hit(32), hit(48)));
+        m = vgetq_lane_u64(vreinterpretq_u64_u8(vpaddq_u8(v, v)), 0);
 #else
         for (int k = 0; k < 64; k++) m |= u64(buf[b * 64 + k] == delim || buf[b * 64 + k] == '\n') << k;
 #endif
@@ -108,6 +112,7 @@ struct Csv {
         cap = regular ? st.st_size : size_t(1) << 36;
         buf = (char *)mmap(nullptr, cap + 64, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (buf == MAP_FAILED) { eof = true; return false; }
+        if (regular) commit(buf, cap + 64);
         fill(1 << 18);
         string_view head(buf, std::min(have, size_t(1) << 16));
         if (head.starts_with("\xEF\xBB\xBF")) { B.bom = true; at = 3; }
@@ -128,6 +133,7 @@ struct Csv {
         return true;
     }
     void fill(size_t want) {
+        if (!regular) commit(buf + have, std::min(want, cap - have) + 64);
         while (want && !eof) {
             ssize_t n = read(fd, buf + have, std::min(want, cap - have));
             if (n > 0 && have + n == cap) { eof = true; have += n; if (fd > 0) close(fd); return; }
@@ -240,7 +246,7 @@ inline vector<string> csvText(int sh, char delim, bool values) {
     vector<string> out(n);
     parallel(n, [&](int part) {
         string o = !part && B.bom && !values ? "\xEF\xBB\xBF" : "";
-        for (int r = long(total) * part / n, end = long(total) * (part + 1) / n; r < end; r++) {
+        for (int r = i64(total) * part / n, end = i64(total) * (part + 1) / n; r < end; r++) {
             Row row = B.sheets[sh].rows[r];
             while (row.n && !row.c[row.n - 1].len && !row.c[row.n - 1].plain()) row.n--;
             for (u32 c = 0; c < row.n; c++) {
@@ -758,7 +764,7 @@ inline bool loadXlsx(const string &path) {
                 if (rel.size() == 1) known.insert(files[k].substr(0, dir) + "_rels/" + files[k].substr(dir) + ".rels");
                 known.insert({part, "xl/drawings/_rels/" + part.substr(12) + ".rels"});
                 int at[2][4]{}, end = 0;
-                long ext[2]{};
+                i64 ext[2]{};
                 for (Xml d{shapes}; d.next();) {
                     if (d.name == "from" || d.name == "to") end = d.name == "to";
                     else if (d.name.ends_with("Anchor") && !d.close) memset(at, 0, sizeof at), ext[0] = ext[1] = 0;
@@ -772,12 +778,12 @@ inline bool loadXlsx(const string &path) {
                         else B.lossy = true;
                         if (h.series.empty()) continue;
                         h.c = std::clamp(at[0][0], 0, MaxCols - 1), h.dx = at[0][1], h.r = std::clamp(at[0][2], 0, MaxRows - 1), h.dy = at[0][3];
-                        long w = ext[0], t = ext[1];
+                        i64 w = ext[0], t = ext[1];
                         if (at[1][0] || at[1][2]) {
-                            w = at[1][1] - h.dx, t = long(at[1][2] - h.r) * 27 + at[1][3] - h.dy;
+                            w = at[1][1] - h.dx, t = i64(at[1][2] - h.r) * 27 + at[1][3] - h.dy;
                             for (int c = h.c; c < std::min(at[1][0], MaxCols); c++) w += colPx(k, c);
                         }
-                        h.w = std::clamp(w, 160L, 4000L), h.h = std::clamp(t, 120L, 4000L);
+                        h.w = std::clamp(w, i64(160), i64(4000)), h.h = std::clamp(t, i64(120), i64(4000));
                         sh.charts.push_back(h);
                     }
                 }
@@ -1002,11 +1008,11 @@ inline bool saveXlsx(const string &path) {
             string d = head + ("<xdr:wsDr xmlns:xdr=\"" + draw + "spreadsheetDrawing\" xmlns:a=\"" + draw + "main\">"), refs = open;
             for (auto &h : list) {
                 string n = std::to_string(++charts);
-                auto corner = [&](const char *tag, int c, long px, long r, long py) {
+                auto corner = [&](const char *tag, int c, i64 px, i64 r, i64 py) {
                     while (c < MaxCols - 1 && px >= colPx(s, c)) px -= colPx(s, c++);
                     while (px < 0 && c) px += colPx(s, --c);
                     r += py >= 0 ? py / 27 : -((26 - py) / 27), py = (py % 27 + 27) % 27;
-                    return string("<xdr:") + tag + "><xdr:col>" + std::to_string(c) + "</xdr:col><xdr:colOff>" + std::to_string(std::max(0L, px) * 9525) + "</xdr:colOff><xdr:row>" + std::to_string(std::clamp(r, 0L, 1048575L)) + "</xdr:row><xdr:rowOff>" + std::to_string(py * 9525 * 20 / 27) + "</xdr:rowOff></xdr:" + tag + ">";
+                    return string("<xdr:") + tag + "><xdr:col>" + std::to_string(c) + "</xdr:col><xdr:colOff>" + std::to_string(std::max(i64(0), px) * 9525) + "</xdr:colOff><xdr:row>" + std::to_string(std::clamp(r, i64(0), i64(1048575))) + "</xdr:row><xdr:rowOff>" + std::to_string(py * 9525 * 20 / 27) + "</xdr:rowOff></xdr:" + tag + ">";
                 };
                 d += "<xdr:twoCellAnchor>" + corner("from", h.c, h.dx, h.r, h.dy) + corner("to", h.c, h.dx + h.w, h.r, h.dy + h.h) + "<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"" + std::to_string(charts + 1) + "\" name=\"Chart " + n + "\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"" + draw + "chart\"><c:chart xmlns:c=\"" + draw + "chart\" xmlns:r=\"" + rel + "\" r:id=\"rId" + n + "\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>";
                 refs += "<Relationship Id=\"rId" + n + "\" Type=\"" + rel + "/chart\" Target=\"../charts/chart" + n + ".xml\"/>";
@@ -1104,7 +1110,7 @@ inline bool loadOds(const string &path) {
         Cell *now = nullptr;
         string column, code, skip;
         int depth = 0, r = 0, c = 0, again = 1, wide = 1;
-        long budget = 8000000;
+        i64 budget = 8000000;
         vector<Cell> base;
         vector<std::pair<int, Cell>> row;
         bool inCell = false, text = false, lines = false, filled = false;
@@ -1166,7 +1172,7 @@ inline bool loadOds(const string &path) {
                 if (!x.close) again = std::max(1, x.number("table:number-rows-repeated", 1)), c = 0, filled = false, row.clear();
                 if (!x.close && !x.self) continue;
                 Sheet &sh = B.sheets.back();
-                if (r + long(again) > MaxRows) break;
+                if (r + i64(again) > MaxRows) break;
                 if (!row.empty() && (filled || again < 1000)) for (int k = 0; k < again; k++) {
                     if (k && (budget -= row.back().first + 1) < 0) { B.lossy = true; break; }
                     if (r + k >= (int)sh.rows.size()) sh.rows.resize(r + k + 1);
@@ -1236,4 +1242,3 @@ inline bool save(const string &path, bool values = false) {
     return isXlsx(path) ? saveXlsx(path) : writeFile(path, csvText(B.cur, d, values || B.sheets.size() > 1));
 }
 inline bool bare() { for (auto &h : B.sheets) if (!h.merged.empty() || !h.charts.empty()) return false; return B.looks.size() < 2; }
-inline long stamp(const string &path) { struct stat st; return stat(path.c_str(), &st) ? 0 : st.st_mtim.tv_sec * 1000000000L + st.st_mtim.tv_nsec; }

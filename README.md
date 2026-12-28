@@ -9,7 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/znxr/rulo/releases">Releases</a> ·
+  <a href="https://rulo.znxr.dev">Website</a> ·
+  <a href="#download">Download</a> ·
   <a href="#keyboard">Keyboard</a> ·
   <a href="#command-line">Command line</a> ·
   <a href="#ai-tools">AI tools</a> ·
@@ -23,7 +24,32 @@
 Rulo is written in C++ and draws its own window, without a toolkit or a browser engine. The
 whole app is one executable of less than 2 MB.
 
-It runs on Linux (x86-64) today, on X11 or XWayland. Windows and macOS are being worked on.
+## Download
+
+| System | File |
+|---|---|
+| Linux (x86-64) | [`rulo-linux-x86_64`](https://github.com/znxr/rulo/releases/latest/download/rulo-linux-x86_64) |
+| macOS 13 or later (Apple silicon) | [`Rulo-macos-arm64.dmg`](https://github.com/znxr/rulo/releases/latest/download/Rulo-macos-arm64.dmg) |
+| Windows 11 (x64) | [`rulo-windows-x86_64.exe`](https://github.com/znxr/rulo/releases/latest/download/rulo-windows-x86_64.exe) |
+
+Rulo looks for a new version once a day and tells you when there is one. It installs it only when you
+click, after checking the SHA-256 of the download.
+
+**Linux.** It needs X11 or XWayland, which every common desktop has.
+
+```bash
+mkdir -p ~/.local/bin
+curl -fL -o ~/.local/bin/rulo https://github.com/znxr/rulo/releases/latest/download/rulo-linux-x86_64
+chmod +x ~/.local/bin/rulo
+```
+
+**macOS.** Open the disk image and drag Rulo into Applications. Rulo is not notarized by Apple, so the
+first time macOS refuses to open it: go to System Settings › Privacy & Security and click **Open
+Anyway**. For the terminal, run
+`sudo ln -s /Applications/Rulo.app/Contents/MacOS/rulo /usr/local/bin/rulo`.
+
+**Windows.** It is one program with nothing to install: put it in any folder and open it. Rulo is not
+signed, so SmartScreen may warn you: click **More info**, then **Run anyway**.
 
 ## What it does
 
@@ -44,9 +70,29 @@ with Claude Code or Codex if you have them installed, or with your own Anthropic
 
 Rulo has no macros, pivot tables or real-time collaboration.
 
+## Benchmark
+
+`make bench`, on the free machines of GitHub Actions. They are shared and modest, so your computer is
+probably faster. The CSV has 3 million rows and weighs 115 MB.
+
+| | Linux | macOS | Windows |
+|---|--:|--:|--:|
+| Draw the whole window | 0.41 ms | 0.54 ms | 0.45 ms |
+| Open the CSV | 157 ms | 62 ms | 116 ms |
+| `SUM` of a column of the CSV | 41 ms | 13 ms | 35 ms |
+| `SUMIFS` with two conditions over the CSV | 9 ms | 6 ms | 8 ms |
+| `XLOOKUP` of its last row | 65 ms | 42 ms | 64 ms |
+| Sort the CSV by a number | 153 ms | 215 ms | 240 ms |
+| Save the CSV | 326 ms | 415 ms | 1224 ms |
+| Open an Excel file with 100,000 rows | 231 ms | 193 ms | 193 ms |
+| Save that Excel file | 158 ms | 183 ms | 364 ms |
+
+Best of several runs where the test can be repeated, on `ubuntu-24.04`, `macos-26` and `windows-2025`,
+on December 28, 2026. The times to save include waiting for the disk.
+
 ## Keyboard
 
-`F1` lists every shortcut.
+`F1` lists every shortcut. On a Mac, use `⌘` in place of `Ctrl`.
 
 | | |
 |---|---|
@@ -79,22 +125,25 @@ codex mcp add rulo -- rulo --mcp
 
 Rulo has no account and no telemetry. It goes online once a day to look for a new version, which you
 can turn off in Settings, and when you use the assistant, which sends what it reads from your sheet
-to the provider you chose. Settings and keys stay in `~/.config/rulo`.
+to the provider you chose. Settings and keys stay in
+`~/.config/rulo`, or `%APPDATA%\rulo` on Windows.
 
 ## Build from source
 
-Rulo builds with [FTLC](https://github.com/rysana-os/ftlc). `make compiler` downloads the version
-Rulo uses, checks it, and puts it in `~/.ftlc`.
+Rulo builds with [FTLC](https://github.com/rysana-os/ftlc) on Linux and [Zig](https://ziglang.org)'s C++
+compiler for macOS and Windows. `make compiler` downloads the versions Rulo uses, checks them, and puts
+them in `~/.ftlc`. On a Mac you also need Xcode's command line tools.
 
 ```bash
 make compiler
 make
 make test
-make install
+make bench
 ```
 
-`make install` copies Rulo to `~/.local` and adds it to your applications menu. `make default` also
-makes it the app that opens spreadsheets.
+On Linux, `make install` copies Rulo to `~/.local` and adds it to your applications menu, `make default`
+also makes it the app that opens spreadsheets, and `make rulo.exe` builds it for Windows. On a Mac,
+`make Rulo.app` builds the app.
 
 ## License
 

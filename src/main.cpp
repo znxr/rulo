@@ -1,6 +1,5 @@
 #include "files.hpp"
 #include "window.hpp"
-#include <sys/resource.h>
 
 static const char *help =
     "rulo - fast spreadsheet\n\n"
@@ -17,10 +16,7 @@ static const char *help =
 static int fail(const string &s) { fprintf(stderr, "rulo: %s\n", s.c_str()); return 1; }
 
 int main(int argc, char **argv) {
-    rlimit stack{120 << 20, RLIM_INFINITY};
-    getrlimit(RLIMIT_STACK, &stack);
-    stack.rlim_cur = std::min<rlim_t>(stack.rlim_max, 120 << 20);
-    setrlimit(RLIMIT_STACK, &stack);
+    setup();
     srand(time(nullptr) ^ getpid());
     string file, sheet, expr, out;
     bool print = false;
@@ -41,7 +37,7 @@ int main(int argc, char **argv) {
             (a == "-e" ? expr : a == "-o" ? out : sheet) = argv[i];
         } else if (a.size() > 1 && a[0] == '-') return fail("unknown option " + a);
         else if (!file.empty()) return fail("only one file can be opened");
-        else file = a;
+        else file = slashes(a);
     }
     blank();
     bool cli = print || !expr.empty() || !out.empty();

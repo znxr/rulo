@@ -1,8 +1,13 @@
 #pragma once
 #include "agent.hpp"
+#if defined _WIN32
+#include "win32.hpp"
+#elif defined __APPLE__
+#include "cocoa.hpp"
+#else
 #include "x11.hpp"
+#endif
 #include <dirent.h>
-#include <sys/wait.h>
 
 struct Theme { u32 bg, panel, line, edge, text, muted, accent, select, hover, shadow; };
 constexpr Theme light{0xffffff, 0xffffff, 0xf1f4f3, 0xe2e8e6, 0x1c2625, 0x98a5a3, 0x00796f, 0xeaf6f3, 0xf3f6f5, 0x0b2b27};
@@ -83,13 +88,12 @@ struct App {
     int autosave = 0;
     pid_t child = 0;
     size_t childAt = 0;
-    long &disk = seen, dirtyAt = 0;
+    i64 &disk = seen, dirtyAt = 0;
     bool running = true, owner = false, cutting = false, incr = false, help = false;
     vector<vector<Cell>> clip;
     vector<Area> clipMerged;
     int clipR = 0, clipC = 0, clipSheet = 0;
-    string clipText, incoming;
-    u32 aClip = 0, aTargets = 0, aUtf = 0, aIncr = 0, aProp = 0, aDelete = 0, aProtocols = 0;
+    string clipText;
     u32 deadKey = 0;
     string sumText;
     u64 sumKey[7]{};
@@ -143,17 +147,26 @@ struct App {
         asc = fonts.empty() ? 0 : int(fonts[0].asc * fontSize / fonts[0].em + .5f);
     }
     bool loadFont() {
+#if defined _WIN32
+        static const string root = "C:/Windows/Fonts/";
+        static const char *paths[] = {"segoeui.ttf", "seguisym.ttf", "msyh.ttc", "malgun.ttf", "YuGothR.ttc", "Nirmala.ttc", "LeelawUI.ttf", "seguiemj.ttf"};
+#elif defined __APPLE__
+        static const string root = "/System/Library/Fonts/";
+        static const char *paths[] = {"SFNS.ttf", "Helvetica.ttc", "Supplemental/Arial Unicode.ttf", "Apple Symbols.ttf"};
+#else
+        static const string root = "/usr/share/fonts/";
         static const char *paths[] = {
             "Adwaita/AdwaitaSans-Regular.ttf", "inter/InterVariable.ttf", "noto/NotoSans-Regular.ttf", "truetype/noto/NotoSans-Regular.ttf", "google-noto/NotoSans-Regular.ttf", "google-noto-vf/NotoSans[wght].ttf",
             "liberation/LiberationSans-Regular.ttf", "truetype/liberation/LiberationSans-Regular.ttf", "truetype/liberation2/LiberationSans-Regular.ttf", "liberation-sans/LiberationSans-Regular.ttf",
             "TTF/DejaVuSans.ttf", "truetype/dejavu/DejaVuSans.ttf", "dejavu-sans-fonts/DejaVuSans.ttf", "truetype/ubuntu/Ubuntu-R.ttf", "noto/NotoSansSymbols2-Regular.ttf"};
+#endif
         while (nextFont < std::size(paths)) {
             Font f;
-            if (f.open((string("/usr/share/fonts/") + paths[nextFont++]).c_str())) { fonts.push_back(f); return true; }
+            if (f.open((root + paths[nextFont++]).c_str())) { fonts.push_back(f); return true; }
         }
         if (nextFont++ == std::size(paths)) {
             Font f;
-            if (scanFonts("/usr/share/fonts", f, 0) || scanFonts("/usr/local/share/fonts", f, 0)) { fonts.push_back(f); return true; }
+            if (scanFonts(root, f, 0) || scanFonts("/usr/local/share/fonts", f, 0)) { fonts.push_back(f); return true; }
         }
         return false;
     }
@@ -335,12 +348,12 @@ struct App {
         else act(a);
         armed = None;
     }
-    static long clockMs() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000L + t.tv_nsec / 1000000; }
+    static i64 clockMs() { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * i64(1000) + t.tv_nsec / 1000000; }
     void reap(bool wait) {
         int st;
-        if (!child || waitpid(child, &st, wait ? 0 : WNOHANG) != child) return;
+        if (!child || awaited(child, &st, wait) != child) return;
         child = 0;
-        if (WIFEXITED(st) && !WEXITSTATUS(st)) { disk = stamp(B.path); B.saved = childAt; B.dirty = B.undo.size() != B.saved; say(""); title(); }
+        if (!st) { disk = stamp(B.path); B.saved = childAt; B.dirty = B.undo.size() != B.saved; say(""); title(); }
         else say("Could not save. Check the disk or use Save as");
         dirtyAt = 0;
     }
@@ -350,7 +363,7 @@ struct App {
         if (!B.dirty) dirtyAt = 0;
         else if (!dirtyAt) dirtyAt = clockMs();
         if (!autosave || !B.dirty || B.path.empty() || csv.buf || B.lossy || isOds(B.path) || (B.sheets.size() > 1 && !isXlsx(B.path))) return -1;
-        long left = dirtyAt + autosave * 1000L - clockMs();
+        i64 left = dirtyAt + autosave * i64(1000) - clockMs();
         if (left > 0) return left;
         if (editing || asking) return 500;
         if (stamp(B.path) != disk) { say("Autosave paused: the file was changed by another program"); return -1; }
@@ -358,10 +371,7 @@ struct App {
     }
     bool background() {
         childAt = B.undo.size();
-        child = fork();
-        if (!child) _exit(save(B.path) ? 0 : 1);
-        if (child < 0) child = 0;
-        return child;
+        return (child = aside([] { return save(B.path); }));
     }
     void title() { x.setTitle((B.dirty ? "* " : "") + (B.path.empty() ? "Untitled" : B.path.substr(B.path.rfind('/') + 1)) + " - rulo"); }
     void reset() {
@@ -503,7 +513,7 @@ struct App {
         own();
         say(std::to_string(clip.size()) + " x " + std::to_string(ec - c0() + 1) + (cut ? " cells cut" : " cells copied"));
     }
-    void own() { owner = true; x.request(22, 0, Pad() << x.win << aClip << now); }
+    void own() { owner = true; x.own(clipText, now); }
     void paste(const vector<vector<Cell>> &src, bool internal) {
         if (src.empty() || rowAt(r0()) < 0) return;
         csv.finish();
@@ -651,7 +661,7 @@ struct App {
             int parts = hasForm || size < 60000 ? 1 : cores();
             vector<std::pair<int, int>> got(parts, {-1, -1});
             parallel(parts, [&](int part) {
-                for (int i = base + long(size) * part / parts, end = std::min(rows + 1, base + int(long(size) * (part + 1) / parts)); i < end; i++) {
+                for (int i = base + i64(size) * part / parts, end = std::min(rows + 1, base + int(i64(size) * (part + 1) / parts)); i < end; i++) {
                     int v = (r + i) % std::max(rows, 1), row = rowAt(v), len = row >= 0 && row < (int)B.sheets[B.cur].rows.size() ? B.sheets[B.cur].rows[row].n : 0;
                     for (int k = i ? 0 : c + 1; k < (i == rows ? std::min(c + 1, len) : len); k++) if (has(row, k)) { got[part] = {v, k}; return; }
                 }
@@ -665,11 +675,12 @@ struct App {
     string folder() {
         char d[PATH_MAX];
         size_t s = B.path.rfind('/');
-        return s != string::npos ? B.path.substr(0, s + 1) : getcwd(d, sizeof d) ? string(d) + "/" : "/";
+        return s != string::npos ? B.path.substr(0, s + 1) : getcwd(d, sizeof d) ? slashes(d) + "/" : "/";
     }
     void refresh() {
         list.clear();
         if (prompt != Open && prompt != SaveAs) return;
+        ask.s = slashes(ask.s);
         size_t s = ask.s.rfind('/');
         string dir = s == string::npos ? "./" : ask.s.substr(0, s + 1), key = upper(ask.s.substr(s == string::npos ? 0 : s + 1));
         DIR *d = opendir(dir.c_str());
@@ -688,6 +699,7 @@ struct App {
     void accept() {
         string s = pickItem >= 0 && pickItem < (int)list.size() ? list[pickItem] : ask.s;
         Act a = prompt;
+        if (a == Open || a == SaveAs) s = slashes(s);
         if ((a == Open || a == SaveAs) && s.ends_with("/")) { ask.set(s); refresh(); return; }
         if (a == Open && access(s.c_str(), R_OK)) { say("Cannot open " + s); return; }
         if (a == SaveAs) {
@@ -764,7 +776,7 @@ struct App {
         case Copy: copy(false); break;
         case Paste:
             if (owner && !clip.empty()) paste(vector(clip), true);
-            else x.request(24, 0, Pad() << x.win << aClip << aUtf << aProp << now);
+            else x.ask(now);
             break;
         case Clear: clear(); break;
         case BoldText: toggle(Bold); break;
@@ -874,7 +886,7 @@ struct App {
         case None: break;
         }
     }
-    static string config() { const char *c = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME"); return (c && *c ? string(c) : string(h ? h : "") + "/.config") + "/rulo/settings"; }
+    static string config() { return configDir() + "/settings"; }
     void keep() {
         string d = config();
         mkdir(d.substr(0, d.rfind('/')).c_str(), 0755);
@@ -1008,10 +1020,10 @@ struct App {
     }
     int under() const { return gridY() + headH() + (top ? frozen() * rowH() : 0); }
     std::pair<int, int> corner(const Chart &h) const {
-        long ax = headW() + p(h.dx);
+        i64 ax = headW() + p(h.dx);
         if (h.c >= left) ax = colX(h.c) + p(h.dx);
         else for (int k = left; k-- > h.c && ax > -p(8000);) ax -= colW(k);
-        return {ax, std::clamp(gridY() + headH() + long(h.r - top) * rowH() + p(h.dy), -1000000L, 1000000L)};
+        return {ax, std::clamp(gridY() + headH() + i64(h.r - top) * rowH() + p(h.dy), -i64(1000000), i64(1000000))};
     }
     void place(Chart &h, int ax, int ay) {
         int y0 = gridY() + headH();
@@ -1159,7 +1171,7 @@ struct App {
         int dec = std::clamp(-int(floor(log10(gap / unit * (fmt == Percent ? 100 : 1)) + 1e-9)), 0, 8), ticks = std::min(12, int(lround((hi - lo) / gap))), tw = 0, cw = 0;
         vector<string> marks;
         for (int i = 0; i <= ticks; i++) { double v = lo + gap * i; marks.push_back(show(num(fabs(v) < gap / 1e6 ? 0 : v / unit), fmt ? fmt : Number, dec) + (unit > 1e6 ? "B" : unit > 1 ? "M" : "")); tw = std::max(tw, textW(marks.back())); }
-        for (int i = 0; i < std::min(n, 100); i++) cw = std::max(cw, textW(labelAt(h, long(n - 1) * i / std::max(1, std::min(n, 100) - 1))));
+        for (int i = 0; i < std::min(n, 100); i++) cw = std::max(cw, textW(labelAt(h, i64(n - 1) * i / std::max(1, std::min(n, 100) - 1))));
         cw = std::min(cw, W / 3);
         s.l = p(18) + (flat ? cw : tw) + p(8), s.r = W - p(20), s.t = y + p(6), s.b = H - p(16) - lh, s.n = n, s.flat = flat;
         if (s.r - s.l < p(20) || s.b - s.t < p(20)) { s.n = 0; return; }
@@ -1247,7 +1259,7 @@ struct App {
         const Chart &h = list[tip];
         Shot &s = shots[tip];
         auto [ax, ay] = corner(h);
-        int i = std::clamp(int(s.flat ? long(my - ay - s.t) * s.n / (s.b - s.t) : long(mx - ax - s.l) * s.n / (s.r - s.l)), 0, s.n - 1), w = 0, j = 0;
+        int i = std::clamp(int(s.flat ? i64(my - ay - s.t) * s.n / (s.b - s.t) : i64(mx - ax - s.l) * s.n / (s.r - s.l)), 0, s.n - 1), w = 0, j = 0;
         vector<std::pair<string, string>> lines;
         for (auto &q : h.series) if (q.val.sh >= 0 && lines.size() < 8) { auto [row, k] = spotOf(q.val, i); lines.push_back({nameOf(q, j++), display(q.val.sh, row, k)}); w = std::max(w, textW(lines.back().first) + textW(lines.back().second)); }
         string head = labelAt(h, i);
@@ -1367,8 +1379,8 @@ struct App {
     int spanCols() const { return std::max(colCount() + 5, left + 26); }
     void thumb(bool vertical, int &ax, int &ay, int &len) const {
         int y0 = gridY() + headH(), h = footY() - y0 - p(12), hw = headW(), w = wide() - hw - p(12);
-        if (vertical) { len = std::max<long>(p(28), long(h) * rowsShown() / spanRows()); ax = wide() - p(8); ay = y0 + long(h - len) * top / std::max(1, spanRows() - rowsShown()); }
-        else { len = std::max(p(28), w * 10 / spanCols()); ax = hw + long(w - len) * left / std::max(1, spanCols() - 10); ay = footY() - p(8); }
+        if (vertical) { len = std::max<i64>(p(28), i64(h) * rowsShown() / spanRows()); ax = wide() - p(8); ay = y0 + i64(h - len) * top / std::max(1, spanRows() - rowsShown()); }
+        else { len = std::max(p(28), w * 10 / spanCols()); ax = hw + i64(w - len) * left / std::max(1, spanCols() - 10); ay = footY() - p(8); }
     }
     void summary() {
         u64 key[] = {B.clock, u64(r0()), u64(r1()), u64(c0()), u64(c1()), u64(B.cur) << 1 | filtered, csv.buf ? csv.at : B.sheets[B.cur].rows.size()};
@@ -1488,7 +1500,7 @@ struct App {
                 if (*label == '-') { label++; rect(menuX + p(12), ay + p(4), w - p(24), 1, t.edge); ay += p(9); }
                 if (menuPick == i) round(menuX + p(6), ay, w - p(12), p(30), p(6), t.hover);
                 text(menuX + p(16), midY(ay, p(30)), label, t.text);
-                text(menuX + w - p(16) - textW(menu[i].hint), midY(ay, p(30)), menu[i].hint, t.muted);
+                text(menuX + w - p(16) - textW(chord(menu[i].hint)), midY(ay, p(30)), chord(menu[i].hint), t.muted);
             }
         }
         if (help) drawHelp();
@@ -1501,7 +1513,7 @@ struct App {
         if (again) { again = false; draw(); return; }
         x.image(px);
     }
-    int menuW() const { int w = 0; for (auto &i : menu) w = std::max(w, textW(i.label) + textW(i.hint) + p(64)); return std::max(w, p(180)); }
+    int menuW() const { int w = 0; for (auto &i : menu) w = std::max(w, textW(i.label) + textW(chord(i.hint)) + p(64)); return std::max(w, p(180)); }
     int menuH() const { int h = p(12); for (auto &i : menu) h += p(*i.label == '-' ? 39 : 30); return h; }
     int menuAt(int y) const { int ay = menuY + p(6); for (int i = 0; i < (int)menu.size(); i++) { if (*menu[i].label == '-') ay += p(9); if (y >= ay && y < ay + p(30)) return i; ay += p(30); } return -1; }
     int altX = -1, altY = -1, modalX = -1, modalY = -1;
@@ -1562,13 +1574,13 @@ struct App {
                 if (hit(bx, ty, bw, p(56))) { chatLine.set(string(name) + ": " + more); sendChat(); }
                 ty += p(64);
             }
-            string where = "Cells it reads are sent to " + (agent.api() && !agent.url.empty() ? agent.url : agent.kind % 2 ? "OpenAI" : "Anthropic") + ". Ctrl+Z undoes its changes to cells.";
+            string where = "Cells it reads are sent to " + (agent.api() && !agent.url.empty() ? agent.url : agent.kind % 2 ? "OpenAI" : "Anthropic") + ". " + string(chord("Ctrl+Z")) + " undoes its changes to cells.";
             auto l = wrap(where, w - p(36));
             for (size_t i = 0; i < l.size(); i++) text(ax + p(18), by - p(12) - int(l.size() - i) * lh, string_view(where).substr(l[i].first, l[i].second), t.muted);
         }
         if (agent.busy()) {
             y -= lh;
-            long ms = clockMs() - began;
+            i64 ms = clockMs() - began;
             for (int i = 0; i < 3; i++) round(ax + p(18) + i * p(10), y + p(6), p(6), p(6), p(3), t.accent, 90 + 165 * std::max(0., sin(ms / 220. - i * .9)));
             if (ms > 2000) text(ax + p(54), y, std::to_string(ms / 1000) + " s", t.muted);
             y -= p(14);
@@ -1630,7 +1642,7 @@ struct App {
         }
         if (clickX >= ax && clickY >= y0) clickX = clickY = -1;
     }
-    long began = 0;
+    i64 began = 0;
     int chatTop = 0, chatIn = 0;
     void sendChat() {
         if (agent.busy() || chatLine.s.find_first_not_of(" \n") == string::npos) return;
@@ -1786,7 +1798,7 @@ struct App {
         int w = p(520), n = std::size(rows), h = n * p(26) + p(50), ax = std::max(0, (x.w - w) / 2), ay = std::max(0, (x.h - h) / 2);
         popup(ax, ay, w, h);
         text(ax + p(20), ay + p(14), "Keyboard shortcuts", t.accent, 0, 1 << 30, true);
-        for (int i = 0; i < n; i++) { text(ax + p(20), ay + p(42) + i * p(26), rows[i][0], t.text); text(ax + p(190), ay + p(42) + i * p(26), rows[i][1], t.muted); }
+        for (int i = 0; i < n; i++) { text(ax + p(20), ay + p(42) + i * p(26), chord(rows[i][0]), t.text); text(ax + p(190), ay + p(42) + i * p(26), rows[i][1], t.muted); }
     }
 
     void key(u32 k, bool ctrl, bool shift, bool alt) {
@@ -1827,7 +1839,7 @@ struct App {
             case '0': a = ZoomReset; break;
             }
             if (a) { if (a != ToggleTheme && a < ZoomIn) prompt = None; act(a); return; }
-            if (low == 'v') { if (editing || prompt || typing) x.request(24, 0, Pad() << x.win << aClip << aUtf << aProp << now); else act(Paste); return; }
+            if (low == 'v') { if (editing || prompt || typing) x.ask(now); else act(Paste); return; }
             Line &l = prompt ? ask : editing ? line : chatLine;
             if ((editing || prompt || (typing && l.a != l.b)) && (low == 'c' || low == 'x')) {
                 if (l.a != l.b) { clip.clear(); clipText = l.s.substr(l.lo(), l.hi() - l.lo()); own(); if (low == 'x') l.insert(""); }
@@ -1929,7 +1941,7 @@ struct App {
     void scrollChat(int d) { chatScroll = std::clamp(chatScroll + d, 0, std::max(0, chatScroll + std::max(0, chatTop))); }
     void press(int b, bool shift, bool ctrl) {
         bool inChat = chat && mx >= wide() && my >= bar() && menu.empty() && !prompt && !help && !settings && !asking && !palette;
-        if (inChat && (b == 4 || b == 5)) { scrollChat(b == 4 ? p(60) : -p(60)); return; }
+        if (inChat && (b == 4 || b == 5)) { scrollChat((b == 4 ? p(20) : -p(20)) * x.lines); return; }
         if (inChat && b != 1) return;
         if (b >= 4 && b <= 7) {
             if (!menu.empty() || settings || asking || help || palette) return;
@@ -1938,7 +1950,7 @@ struct App {
             bool side = b > 5 || shift;
             int d = b == 5 || b == 7 ? 1 : -1;
             if (side) left = std::clamp(left + d, 0, MaxCols - 1);
-            else top = std::clamp(top + d * 3, 0, std::max(top, spanRows() - rowsShown() / 2) + (filtered ? 0 : 3));
+            else top = std::clamp(top + d * x.lines, 0, std::max(top, spanRows() - rowsShown() / 2) + (filtered ? 0 : 3));
             if (filtered) top = std::min(top, std::max(0, rowCount() - 1 - frozen()));
             return;
         }
@@ -2041,17 +2053,6 @@ struct App {
         }
         drag = Idle;
     }
-    void selection(Event &e) {
-        u32 who = e.at<u32>(12), target = e.at<u32>(20), prop = e.at<u32>(24);
-        if (!prop) prop = target;
-        if (target == aTargets) { u32 v[] = {aTargets, aUtf}; x.change(who, prop, 4, 32, string_view((char *)v, 8)); }
-        else if ((target == aUtf || target == 31) && clipText.size() + 64 < size_t(x.maxLen) * 4) x.change(who, prop, target, 8, clipText);
-        else prop = 0;
-        Pad out;
-        out << who << u32(0) << u8(31) << u8(0) << u16(0) << e.at<u32>(4) << who << e.at<u32>(16) << target << prop;
-        out.s.resize(40);
-        x.request(25, 0, out);
-    }
     void handle(Event &e) {
         int type = e.b[0] & 127;
         if (type >= 2 && type <= 6) { now = e.at<u32>(4); mx = e.at<i16>(24); my = e.at<i16>(26); }
@@ -2066,24 +2067,23 @@ struct App {
         else if (type == 12) x.shown.clear();
         else if (type == 22) { x.w = std::max<int>(1, e.at<u16>(20)); x.h = std::max<int>(1, e.at<u16>(22)); }
         else if (type == 29) { owner = false; clip.clear(); }
-        else if (type == 30) selection(e);
-        else if (type == 31) {
-            u32 kind = 0;
-            if (!e.at<u32>(20)) { say("Nothing to paste"); return; }
-            string s = x.property(x.win, aProp, true, &kind);
-            incr = kind == aIncr;
-            incoming.clear();
-            if (!incr) pasted(std::move(s));
-        } else if (type == 28 && incr && e.at<u32>(8) == aProp && !e.b[16]) {
-            string s = x.property(x.win, aProp, true);
-            incoming += s;
-            if (s.empty()) { incr = false; pasted(std::move(incoming)); incoming.clear(); }
-        } else if (type == 33 && e.at<u32>(8) == aProtocols && e.at<u32>(12) == aDelete) act(Quit);
+        else if (type == 30) x.offer(e, clipText);
+        else if (type == 31 || type == 28) { if (auto s = x.receive(e)) s->empty() ? say("Nothing to paste") : pasted(std::move(*s)); }
+        else if (type == 33 && x.closing(e)) act(Quit);
         else if (type == 34) x.loadKeys();
+#ifdef __APPLE__
+        else if (type == 126) {
+            string f = std::move(x.files.front());
+            x.files.pop_front();
+            if (B.path.empty() && B.undo.empty()) openFile(f);
+            else aside([&] { string me = selfPath(); return !execl(me.c_str(), me.c_str(), f.c_str(), nullptr); });
+        }
+#endif
+        else if (type == 127) { base = std::clamp(x.dpi(), 1.f, 4.f); setZoom(zoom); }
     }
     int run() {
-        if (!x.open()) { fputs("rulo: cannot connect to an X11 or XWayland display\n", stderr); return 1; }
-        if (!loadFont()) { fputs("rulo: no TrueType font found in /usr/share/fonts\n", stderr); return 1; }
+        if (!x.open()) { fputs("rulo: cannot open a window\n", stderr); return 1; }
+        if (!loadFont()) { fputs("rulo: no TrueType font found\n", stderr); return 1; }
         string pref = slurp(config());
         auto option = [&](const string &k) { size_t i = pref.starts_with(k + " ") ? 0 : pref.find("\n" + k + " "); if (i != string::npos && i) i++; return i == string::npos ? string() : pref.substr(i + k.size() + 1, pref.find('\n', i) - i - k.size() - 1); };
         isDark = option("theme") == "dark";
@@ -2096,20 +2096,20 @@ struct App {
         agent.model = option("model"), agent.effort = option("effort"), agent.web = option("web") == "1", agent.url = option("address");
         agent.home = config().substr(0, config().rfind('/'));
         agent.run = [this](const string &n, const Json &a, bool &ok) { return onTool(n, a, ok); };
-        string res = x.property(x.root, 23, false);
-        if (size_t i = res.find("Xft.dpi:"); i != string::npos) base = std::clamp(atof(res.c_str() + i + 8) / 96, 1., 4.);
+        base = std::clamp(x.dpi(), 1.f, 4.f);
         if (const char *s = getenv("RULO_SCALE")) base = std::clamp(atof(s), .5, 4.);
         setZoom(option("zoom").empty() ? 1 : atof(option("zoom").c_str()));
         x.w = 1200 * base, x.h = 760 * base;
         if (csv.buf) csv.more(1);
         x.create("rulo", t.bg);
-        aClip = x.atom("CLIPBOARD"), aTargets = x.atom("TARGETS"), aUtf = x.atom("UTF8_STRING"), aIncr = x.atom("INCR"), aProp = x.atom("RULO_CLIP");
-        aDelete = x.atom("WM_DELETE_WINDOW"), aProtocols = x.atom("WM_PROTOCOLS");
         int sheet = B.cur;
         reset();
         B.cur = sheet;
         live.open();
-        if (const char *path = getenv("PATH"), *user = getenv("HOME"); path && user) setenv("PATH", (string(path) + ":" + user + "/.local/bin").c_str(), 1);
+        morePath();
+#if defined _WIN32 || defined __APPLE__
+        x.refresh = [this] { Event e; while (x.next(e, 0)) handle(e); draw(); };
+#endif
         checkUpdate();
         bool dirty = true;
         while (running && !x.dead) {

@@ -58,10 +58,82 @@ jobs:
           g++-14 -std=c++23 -O1 -g -fsanitize=address,undefined -o tests/out/checked tests/test.cpp
           tests/out/checked
 
-      - name: Open a window
+      - name: Use a real window
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick fonts-dejavu-core
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
           mkdir -m 700 "$XDG_RUNTIME_DIR"
-          xvfb-run -a -s "-screen 0 1280x800x24" sh tests/window.sh
+          xvfb-run -a -s "-screen 0 1280x800x24" python3 tests/drive.py ./rulo
+
+      - name: Build for Windows
+        run: make -j2 rulo.exe test.exe
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-linux
+          path: tests/out/*.png
+          retention-days: 3
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: |
+            rulo.exe
+            tests/out/test.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    name: Windows
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows
+
+      - run: tests/out/test.exe
+      - run: sh tests/cli.sh ./rulo.exe
+
+      - name: Use a real window
+        run: python tests/drive.py rulo.exe
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-windows
+          path: tests/out/*.png
+          retention-days: 3
+
+  macos:
+    name: macOS
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: make compiler
+      - run: make test
+      - run: make Rulo.app
+
+      - name: Use a real window
+        run: python3 tests/drive.py Rulo.app/Contents/MacOS/rulo
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: screenshots-macos
+          path: tests/out/*.png
+          retention-days: 3

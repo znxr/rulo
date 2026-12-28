@@ -41,7 +41,7 @@ jobs:
           [ "$passed" -gt 0 ] || fail "CI has not passed on this commit"
 
   linux:
-    name: Linux
+    name: Linux and Windows
     needs: guard
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -52,18 +52,50 @@ jobs:
 
       - run: make compiler
       - run: make test
-      - run: mv rulo rulo-linux-x86_64
+      - run: make rulo.exe
+      - run: mkdir dist && mv rulo dist/rulo-linux-x86_64 && mv rulo.exe dist/rulo-windows-x86_64.exe
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-linux
-          path: rulo-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+
+  macos:
+    name: macOS
+    needs: guard
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: make compiler
+      - run: make test
+      - run: make Rulo.app
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          mkdir -p dist image
+          cp rulo dist/rulo-macos-arm64
+          cp -R Rulo.app image/
+          ln -s /Applications image/Applications
+          hdiutil create -volname Rulo -srcfolder image -format ULMO dist/Rulo-macos-arm64.dmg
+          hdiutil verify dist/Rulo-macos-arm64.dmg
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-macos
+          path: dist/*
           if-no-files-found: error
           retention-days: 3
 
   publish:
     name: Publish
-    needs: [guard, linux]
+    needs: [guard, linux, macos]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

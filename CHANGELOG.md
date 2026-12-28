@@ -4,7 +4,7 @@ What changes in each version of Rulo, written for the people who use it. The new
 
 ## [0.1.0] - 2026-12-28
 
-First public version.
+First public version, for Linux, macOS on Apple silicon, and Windows 11.
 
 ### New
 
