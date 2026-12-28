@@ -64,7 +64,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick fonts-dejavu-core
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
           mkdir -m 700 "$XDG_RUNTIME_DIR"
-          xvfb-run -a -s "-screen 0 1280x800x24" python3 tests/drive.py ./rulo
+          xvfb-run -a -s "-screen 0 1280x800x24" sh -c "setxkbmap es && python3 tests/drive.py ./rulo"
 
       - name: Build for Windows
         run: make -j2 rulo.exe test.exe

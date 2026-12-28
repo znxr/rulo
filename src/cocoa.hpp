@@ -204,13 +204,13 @@ struct Display {
 - (NSUInteger)characterIndexForPoint:(NSPoint)p { return NSNotFound; }
 - (NSRect)firstRectForCharacterRange:(NSRange)r actualRange:(NSRangePointer)a { return {NSEvent.mouseLocation, {1, 20}}; }
 - (BOOL)windowShouldClose:(NSWindow *)w { _d->push(33); return NO; }
-- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a { _d->push(33); return NSTerminateCancel; }
-- (void)application:(NSApplication *)a openURLs:(NSArray<NSURL *> *)urls { for (NSURL *u in urls) if (u.isFileURL) { _d->files.push_back(u.fileSystemRepresentation); _d->push(126); } }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a { _d->push(33), Display::woken(nullptr, 0, nullptr); return NSTerminateCancel; }
+- (void)application:(NSApplication *)a openURLs:(NSArray<NSURL *> *)urls { for (NSURL *u in urls) if (u.isFileURL) { _d->files.push_back(u.fileSystemRepresentation); _d->push(126), Display::woken(nullptr, 0, nullptr); } }
 @end
 
 inline bool Display::open() {
     @autoreleasepool {
-        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ApplePressAndHoldEnabled": @NO}];
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ApplePressAndHoldEnabled": @NO, @"NSTreatUnknownArgumentsAsOpen": @"NO"}];
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         NSMenu *bar = [NSMenu new], *menu = [NSMenu new];

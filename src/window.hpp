@@ -2054,7 +2054,7 @@ struct App {
         drag = Idle;
     }
     void handle(Event &e) {
-        int type = e.b[0] & 127;
+        int type = e.b[0] & 127, px = mx, py = my;
         if (type >= 2 && type <= 6) { now = e.at<u32>(4); mx = e.at<i16>(24); my = e.at<i16>(26); }
         u16 state = e.at<u16>(28);
         bool echo = now - tapAt < 50 && abs(mx - tapX) + abs(my - tapY) < 5;
@@ -2062,7 +2062,7 @@ struct App {
         if ((type == 4 || type == 5) && (e.b[1] == 1 || e.b[1] == 3)) tap = e.b[1], tapAt = now, tapX = mx, tapY = my;
         if (type == 2) key(x.sym(e.b[1], state), state & 4, state & 1, state & 8);
         else if (type == 4) press(e.b[1], state & 1, state & 4);
-        else if (type == 5) { if (e.b[1] == 1) release(); }
+        else if (type == 5) { if (e.b[1] == 1) { if (mx != px || my != py) motion(); release(); } }
         else if (type == 6) motion();
         else if (type == 12) x.shown.clear();
         else if (type == 22) { x.w = std::max<int>(1, e.at<u16>(20)); x.h = std::max<int>(1, e.at<u16>(22)); }
@@ -2076,7 +2076,10 @@ struct App {
             string f = std::move(x.files.front());
             x.files.pop_front();
             if (B.path.empty() && B.undo.empty()) openFile(f);
-            else aside([&] { string me = selfPath(); return !execl(me.c_str(), me.c_str(), f.c_str(), nullptr); });
+            else {
+                string me = selfPath(), out;
+                Job::run({"open", "-n", "-a", me.substr(0, me.find(".app/") + 4), f}, out);
+            }
         }
 #endif
         else if (type == 127) { base = std::clamp(x.dpi(), 1.f, 4.f); setZoom(zoom); }
