@@ -20,7 +20,7 @@ rulo: src/main.cpp $(SOURCES)
 	$(CXX) $(CXXFLAGS) -o $@ src/main.cpp
 
 rulo.exe: src/main.cpp $(SOURCES) $(wildcard packaging/rulo.*)
-	$(WINDOWS) -mwindows -o $@ src/main.cpp packaging/rulo.rc $(WINDOWS_LIBS)
+	$(WINDOWS) -Wl,--subsystem,windows -o $@ src/main.cpp packaging/rulo.rc $(WINDOWS_LIBS)
 
 compiler:
 	sh packaging/compiler.sh $(TOOLS)

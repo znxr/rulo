@@ -132,6 +132,9 @@ def cell(at, formulas="false"): return ask("read", '{"range":"%s","formulas":%s}
 
 
 os.makedirs(out, exist_ok=True)
+if system == "windows":
+    with open(app, "rb") as f: head = f.read(4096)
+    assert head[int.from_bytes(head[60:64], "little") + 92] == 2, "it would open a console window"
 book = f"{out}/drive.csv"
 with open(book, "w", newline="") as f: f.write("name,value\n" + "".join(f"row {i},{i}\n" for i in range(2, 101)))
 window = subprocess.Popen([app, book], env={**os.environ, "RULO_SCALE": "1"})
