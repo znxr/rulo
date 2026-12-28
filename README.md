@@ -111,6 +111,9 @@ rulo sales.xlsx -o sales.csv          # convert
 cat sales.csv | rulo - -e 'MAX(C:C)'  # read standard input
 ```
 
+PowerShell doesn't wait for programs that have a window, so pipe the result there:
+`.\rulo-windows-x86_64.exe sales.csv -e 'SUM(C:C)' | more`.
+
 ## AI tools
 
 `rulo --mcp` is an [MCP](https://modelcontextprotocol.io) server. It works on the window you have
