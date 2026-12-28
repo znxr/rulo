@@ -18,7 +18,9 @@ if system == "linux":
     def move(x, y): run("xdotool", "mousemove", str(x), str(y))
     def button(b, down): run("xdotool", "mousedown" if down else "mouseup", str(b))
     def wheel(n): run("xdotool", "click", "--repeat", str(abs(n)), "4" if n > 0 else "5")
-    def write(text): run("xdotool", "type", "--delay", "20", text)
+    def write(text):
+        for part in text.replace("Ñ", "\0Ñ\0").split("\0"):
+            run("xdotool", "key", "shift+ntilde") if part == "Ñ" else run("xdotool", "type", "--delay", "20", part)
     def key(name, *mods): run("xdotool", "key", "+".join([*mods, name]))
     def shot(path): run("import", "-window", "root", path)
 elif system == "windows":
