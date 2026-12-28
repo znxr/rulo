@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Rulo
+GenericName=Spreadsheet
+Comment=Fast spreadsheet
+Exec=rulo %f
+Icon=rulo
+Terminal=false
+Categories=Office;Spreadsheet;
+MimeType=text/csv;text/tab-separated-values;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.oasis.opendocument.spreadsheet;
+StartupWMClass=rulo

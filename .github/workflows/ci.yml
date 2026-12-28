@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-tree:
+    name: Public tree
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Reject private, hidden or generated paths
+        run: |
+          set -euo pipefail
+          hidden=$(git ls-files | grep -E '(^|/)\.' | grep -vE '^\.git(ignore|attributes)$|^\.github/workflows/[^/]+\.yml$|^\.github/CODEOWNERS$' || true)
+          private=$(git ls-files | grep -iE '(^|/)(agents|claude|gemini)\.md$|^rulo$|^tests/out/|\.(key|pem|log)$' || true)
+          [ -z "$hidden$private" ] || { printf '::error::not allowed in the public tree:\n%s\n%s\n' "$hidden" "$private"; exit 1; }
+
+      - name: Reject comments in project code
+        run: |
+          set -euo pipefail
+          found=$(git grep -nE '^\s*(//|/\*)' -- '*.cpp' '*.hpp' || true)
+          found+=$(git grep -nE '^\s*#([^!]|$)' -- '*.sh' Makefile || true)
+          [ -z "$found" ] || { printf '::error::comments found:\n%s\n' "$found"; exit 1; }
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - run: make compiler
+      - run: make test
+
+      - name: Test with memory and undefined behavior checks
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          mkdir -p tests/out
+          g++-14 -std=c++23 -O1 -g -fsanitize=address,undefined -o tests/out/checked tests/test.cpp
+          tests/out/checked
+
+      - name: Open a window
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb fonts-dejavu-core
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          xvfb-run -a -s "-screen 0 1280x800x24" sh tests/window.sh

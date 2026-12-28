@@ -1,0 +1,5 @@
+* text=auto eol=lf
+*.xlsx binary
+*.ods binary
+*.webp binary
+*.woff2 binary
