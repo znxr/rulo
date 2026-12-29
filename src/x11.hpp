@@ -1,5 +1,6 @@
 #pragma once
 #include "font.hpp"
+#include "icon.hpp"
 #include <cerrno>
 #include <cstddef>
 #include <poll.h>
@@ -164,6 +165,7 @@ struct Display {
             request(94, 0, Pad() << cursors[i] << font << font << u16(shape[i]) << u16(shape[i] + 1) << u32(0) << u16(0) << u16(0xffff) << u32(0xffffffff));
         }
         change(win, 67, 31, 8, string_view("rulo\0rulo\0", 10));
+        change(win, atom("_NET_WM_ICON"), 6, 32, icon());
         aClip = atom("CLIPBOARD"), aTargets = atom("TARGETS"), aUtf = atom("UTF8_STRING"), aIncr = atom("INCR"), aProp = atom("RULO_CLIP");
         aDelete = atom("WM_DELETE_WINDOW"), aProtocols = atom("WM_PROTOCOLS");
         change(win, aProtocols, 4, 32, string_view((char *)&aDelete, 4));

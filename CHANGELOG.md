@@ -2,6 +2,13 @@
 
 What changes in each version of Rulo, written for the people who use it. The newest version is at the top.
 
+## [0.1.1] - 2026-12-29
+
+### New
+
+- Linux packages: `.deb` for Debian and Ubuntu, `.rpm` for Fedora, and an AppImage for the rest. The `.deb` and `.rpm` add Rulo and its icon to the applications menu.
+- The window has its icon on Linux.
+
 ## [0.1.0] - 2026-12-28
 
 First public version, for Linux, macOS on Apple silicon, and Windows 11.

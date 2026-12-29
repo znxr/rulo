@@ -28,14 +28,26 @@ whole app is one executable of less than 2 MB.
 
 | System | File |
 |---|---|
-| Linux (x86-64) | [`rulo-linux-x86_64`](https://github.com/znxr/rulo/releases/latest/download/rulo-linux-x86_64) |
+| Debian, Ubuntu, Mint (x86-64) | [`rulo-linux-x86_64.deb`](https://github.com/znxr/rulo/releases/latest/download/rulo-linux-x86_64.deb) |
+| Fedora (x86-64) | [`rulo-linux-x86_64.rpm`](https://github.com/znxr/rulo/releases/latest/download/rulo-linux-x86_64.rpm) |
+| Any other Linux (x86-64) | [`Rulo-linux-x86_64.AppImage`](https://github.com/znxr/rulo/releases/latest/download/Rulo-linux-x86_64.AppImage) |
 | macOS 13 or later (Apple silicon) | [`Rulo-macos-arm64.dmg`](https://github.com/znxr/rulo/releases/latest/download/Rulo-macos-arm64.dmg) |
 | Windows 11 (x64) | [`rulo-windows-x86_64.exe`](https://github.com/znxr/rulo/releases/latest/download/rulo-windows-x86_64.exe) |
 
 Rulo looks for a new version once a day and tells you when there is one. It installs it only when you
-click, after checking the SHA-256 of the download.
+click, after checking the SHA-256 of the download. The `.deb` and `.rpm` do not replace themselves: download
+the new one and install it the same way.
 
-**Linux.** It needs X11 or XWayland, which every common desktop has.
+**Linux.** It needs X11 or XWayland, which every common desktop has. The `.deb` and `.rpm` add Rulo to your
+applications menu:
+
+```bash
+sudo apt install ./rulo-linux-x86_64.deb
+sudo dnf install ./rulo-linux-x86_64.rpm
+```
+
+The AppImage needs no installation: make it executable and open it. For the terminal alone, there is also a
+single executable:
 
 ```bash
 mkdir -p ~/.local/bin
@@ -145,8 +157,8 @@ make bench
 ```
 
 On Linux, `make install` copies Rulo to `~/.local` and adds it to your applications menu, `make default`
-also makes it the app that opens spreadsheets, and `make rulo.exe` builds it for Windows. On a Mac,
-`make Rulo.app` builds the app.
+also makes it the app that opens spreadsheets, `make packages` builds the `.deb`, `.rpm` and AppImage,
+and `make rulo.exe` builds it for Windows. On a Mac, `make Rulo.app` builds the app.
 
 ## License
 

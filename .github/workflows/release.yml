@@ -53,7 +53,9 @@ jobs:
       - run: make compiler
       - run: make test
       - run: make rulo.exe
-      - run: mkdir dist && mv rulo dist/rulo-linux-x86_64 && mv rulo.exe dist/rulo-windows-x86_64.exe
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends squashfs-tools rpm
+      - run: make packages
+      - run: mv rulo dist/rulo-linux-x86_64 && mv rulo.exe dist/rulo-windows-x86_64.exe
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -47,6 +47,9 @@ bench.exe: tests/bench.cpp $(SOURCES)
 Rulo.app: rulo $(wildcard packaging/*)
 	sh packaging/app.sh $(VERSION)
 
+packages: rulo
+	sh packaging/linux.sh $(VERSION) $(TOOLS)/appimage
+
 install: rulo
 	install -Dm755 rulo $(PREFIX)/bin/rulo
 	install -Dm644 rulo.svg $(PREFIX)/share/icons/hicolor/scalable/apps/rulo.svg
@@ -56,4 +59,4 @@ install: rulo
 default: install
 	xdg-mime default rulo.desktop text/csv text/tab-separated-values application/vnd.openxmlformats-officedocument.spreadsheetml.sheet application/vnd.oasis.opendocument.spreadsheet
 
-.PHONY: compiler test test.exe bench bench.exe install default
+.PHONY: compiler test test.exe bench bench.exe packages install default

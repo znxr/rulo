@@ -61,10 +61,20 @@ jobs:
       - name: Use a real window
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends xvfb xdotool imagemagick fonts-dejavu-core x11-utils squashfs-tools rpm
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/run"
           mkdir -m 700 "$XDG_RUNTIME_DIR"
           xvfb-run -a -s "-screen 0 1280x800x24" sh -c "setxkbmap es && python3 tests/drive.py ./rulo"
+
+      - name: Install the Linux packages
+        run: |
+          set -euo pipefail
+          make packages
+          export version=$(./rulo -v) files="/usr/share/applications/rulo.desktop /usr/share/icons/hicolor/scalable/apps/rulo.svg /usr/share/icons/hicolor/256x256/apps/rulo.png"
+          docker run --rm -e version -e files -v "$PWD/dist:/dist:ro" debian:stable-slim sh -euc 'dpkg -i /dist/*.deb; [ "$(rulo -v)" = "$version" ]; ls $files; dpkg -r rulo'
+          docker run --rm -e version -e files -v "$PWD/dist:/dist:ro" fedora:latest sh -euc 'dnf install -y --setopt=install_weak_deps=0 /dist/*.rpm; [ "$(rulo -v)" = "$version" ]; ls $files; dnf remove -y rulo'
+          [ "$(dist/Rulo-linux-x86_64.AppImage -v)" = "$version" ]
+          xvfb-run -a sh -c 'dist/Rulo-linux-x86_64.AppImage example.xlsx & sleep 3; xprop -id "$(xdotool search --class rulo | tail -1)" -notype _NET_WM_ICON | grep -q "48 x 48"; result=$?; kill $!; exit $result'
 
       - name: Build for Windows
         run: make -j2 rulo.exe test.exe

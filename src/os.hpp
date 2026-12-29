@@ -53,17 +53,18 @@ inline int nextClient(int fd) { return accept4(fd, nullptr, nullptr, SOCK_CLOEXE
 #define RULO_PATHS ""
 inline int hiddenFile() { return memfd_create("rulo", MFD_CLOEXEC); }
 inline bool openPipe(int *p) { return !pipe2(p, O_CLOEXEC); }
-inline string selfPath() {
+inline string selfPath(bool inside = false) {
     char b[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe", b, sizeof b);
     string s(b, std::max<ssize_t>(n, 0));
     if (s.ends_with(" (deleted)")) s.resize(s.size() - 10);
-    return s;
+    const char *image = getenv("APPIMAGE"), *dir = getenv("APPDIR");
+    return !inside && image && dir && s.starts_with(string(dir) + "/") ? image : s;
 }
 #ifdef __aarch64__
 #define RULO_ASSET "rulo-linux-aarch64"
 #else
-#define RULO_ASSET "rulo-linux-x86_64"
+#define RULO_ASSET (selfPath() == selfPath(true) ? "rulo-linux-x86_64" : "Rulo-linux-x86_64.AppImage")
 #endif
 inline vector<string> checksum(const string &f) { return {"sha256sum", "--", f}; }
 #endif

@@ -1,7 +1,7 @@
 #pragma once
 #include "tools.hpp"
 
-#define RULO_VERSION "0.1.0"
+#define RULO_VERSION "0.1.1"
 #ifndef RULO_REPO
 #define RULO_REPO "znxr/rulo"
 #endif
@@ -26,7 +26,7 @@ inline string update() {
     if (!newer(tag, RULO_VERSION)) return "";
     for (auto &[_, a] : j["assets"].k) if (a["name"].s == want) url = a["browser_download_url"].s, sum = a["digest"].s;
     if (!url.starts_with(RULO_SITE "/" RULO_REPO "/releases/download/") || !sum.starts_with("sha256:") || sum.size() != 71) return "Version " + tag + " has no verified download for this computer";
-    if (access(me.substr(0, me.rfind('/') + 1).c_str(), W_OK)) return "Rulo can't replace " + me + ". Update it with your package manager";
+    if (access(me.substr(0, me.rfind('/') + 1).c_str(), W_OK)) return "Download " + tag + " from github.com/" RULO_REPO "/releases to update this installation";
     auto get = fetch(url);
     get.insert(get.begin() + 1, {"-o", next});
     string error;
