@@ -21,7 +21,7 @@ enum Act {
     RowAbove, RowBelow, RowDelete, ColLeft, ColRight, ColDelete, FillDown, AddSheet, RenameSheet, DeleteSheet, ToggleTheme, Settings, Help, ItalicText, UnderlineText, StrikeText, FillColor, TextColor, SelectAll, ZoomIn, ZoomOut, ZoomReset,
     MainMenu, FormatMenu, StyleMenu, Assistant, AgentMenu, UseClaude, UseCodex, UseAnthropic, UseOpenAI, ApiKey, ModelMenu, PickModel, EffortMenu, PickEffort, WebSearch, Model, Address, NewChat, Update,
     BorderMenu, BorderAll, BorderOut, BorderTop, BorderBottom, BorderNone, MergeCells, SplitCells, AddChart, ChartColumn, ChartBar, ChartLine, ChartPie, ChartStack, ChartTitle, ChartRange, ChartDelete,
-    Recent, PickRecent, Recover
+    Recent, PickRecent, Recover, EditCell, Total
 };
 struct Item { const char *label, *hint; Act act; };
 
@@ -57,7 +57,9 @@ struct App {
     Display x;
     Theme t = light;
     bool isDark = false;
-    float scale = 1, zoom = 1;
+    float scale = 1, zoom = 1, ui = 1, gs = 1;
+    bool fingers = false, grabbed = false, keys = false, smart = false, fromDeck = false;
+    int ox = 0, oy = 0;
     vector<u32> px;
     std::deque<Font> fonts;
     size_t nextFont = 0;
@@ -108,17 +110,19 @@ struct App {
     bool chat = false, typing = false, updates = true;
     int chatScroll = 0;
     string fresh;
-    int side() const { return chat ? std::min(p(360), x.w / 2) : 0; }
-    int wide() const { return x.w - side(); }
+    int side() const { return !chat ? 0 : fingers && x.w < u(700) ? x.w : std::min(u(360), x.w / 2); }
+    int wide() const { return x.w - side() ? x.w - side() : x.w; }
     int &frozen() const { return B.sheets[B.cur].frozen; }
     int p(int v) const { return int(v * scale + .5f); }
-    int bar() const { return p(46); }
+    int u(int v) const { return int(v * ui + .5f); }
+    int g(int v) const { return int(v * gs + .5f); }
+    int bar() const { return u(46); }
     int gridY() const { return bar(); }
-    int headH() const { return p(26); }
-    int rowH() const { return p(27); }
-    int footY() const { return x.h - p(30); }
-    int headW() const { return p(20) + textW(std::to_string(std::max(100, rowAt(top) + rowsShown())).c_str()); }
-    int colW(int k) const { auto &w = B.sheets[B.cur].width; return p(k < (int)w.size() && w[k] ? w[k] : 100); }
+    int headH() const { return g(26); }
+    int rowH() const { return g(27); }
+    int footY() const { return x.h - u(fingers ? 44 : 30); }
+    int headW() const { return g(20) + int(ceil(std::to_string(std::max(100, rowAt(top) + rowsShown())).size() * headDigit)); }
+    int colW(int k) const { auto &w = B.sheets[B.cur].width; return g(k < (int)w.size() && w[k] ? w[k] : 100); }
     int rowsShown() const { return std::max(1, (footY() - gridY() - headH()) / rowH()); }
     int rowCount() const { return filtered ? flt.size() : B.sheets[B.cur].rows.size(); }
     int rowMax() const { return std::max(0, filtered ? (int)flt.size() - 1 : std::min(MaxRows, std::max(1048576, rowCount())) - 1); }
@@ -130,20 +134,28 @@ struct App {
         return n;
     }
     int lineRow(int i) const { return i < frozen() ? i : top + i; }
-    int rowY(int v) const { return gridY() + headH() + (v < frozen() ? v : v - top) * rowH(); }
-    int colX(int k) const { int at = headW(); if (k < left) return -p(4000); for (int i = left; i < k; i++) { at += colW(i); if (at > x.w + p(4000)) break; } return at; }
-    int hitCol(int at) const { int k = left; for (int e = headW(); k < MaxCols - 1 && (e += colW(k)) <= at;) k++; return k; }
-    int hitRow(int at) const { return std::clamp(lineRow(std::max(0, (at - gridY() - headH()) / rowH())), 0, rowMax()); }
+    int rowY(int v) const { return gridY() + headH() + (v < frozen() ? v * rowH() : (v - top) * rowH() - oy); }
+    int colX(int k) const { int at = headW() - ox; if (k < left) return -p(4000); for (int i = left; i < k; i++) { at += colW(i); if (at > x.w + p(4000)) break; } return at; }
+    int hitCol(int at) const { int k = left; for (int e = headW() - ox; k < MaxCols - 1 && (e += colW(k)) <= at;) k++; return k; }
+    int hitRow(int at) const { at -= gridY() + headH(); return std::clamp(lineRow(std::max(0, (at < frozen() * rowH() ? at : at + oy) / rowH())), 0, rowMax()); }
 
     float widths[256]{};
     const Glyph *quick_[4][256]{};
+    float headDigit = 0;
+    struct Face { float scale = 1, fontSize = 13, digitAdv = 0, widths[256]{}; int asc = 0; std::unordered_map<u32, Glyph> glyphs; const Glyph *quick_[4][256]{}; } spare;
+    void swapFace() {
+        std::swap(scale, spare.scale), std::swap(fontSize, spare.fontSize), std::swap(digitAdv, spare.digitAdv), std::swap(widths, spare.widths);
+        std::swap(asc, spare.asc), std::swap(glyphs, spare.glyphs), std::swap(quick_, spare.quick_);
+    }
     u8 gamma[2][256];
     void clearFont() {
         glyphs.clear();
         memset(quick_, 0, sizeof quick_);
         for (int i = 0; i < 256; i++) { gamma[0][i] = 255 * powf(i / 255.f, .85f) + .5f; gamma[1][i] = 255 * powf(i / 255.f, .72f) + .5f; }
+        float was = fontSize;
+        bool known = fingers && widths[32];
         fontSize = fonts.empty() ? 13 * scale : fonts[0].fit(13.2f * scale);
-        for (int i = 32; i < 256; i++) widths[i] = glyph(i).adv;
+        for (int i = 32; i < 256; i++) widths[i] = known ? widths[i] * fontSize / was : glyph(i).adv;
         std::fill_n(widths, 32, widths[32]);
         digitAdv = *std::max_element(widths + '0', widths + '9' + 1);
         std::fill_n(widths + '0', 10, digitAdv);
@@ -212,11 +224,13 @@ struct App {
         u32 &d = px[size_t(ay) * x.w + ax], q = 255 - a;
         d = (((d & 0xff00ff) * q + (col & 0xff00ff) * a + 0x800080) >> 8 & 0xff00ff) | (((d & 0xff00) * q + (col & 0xff00) * a + 0x8000) >> 8 & 0xff00);
     }
+    int hidden0 = 0, hidden1 = 0;
     void round(int ax, int ay, int w, int h, float rad, u32 col, int alpha = 255, float stroke = 0) {
         rad = std::min(rad, std::min(w, h) / 2.f);
         int edge = ceil(std::max(rad, stroke)) + 1;
         for (int j = std::max(0, -ay); j < h && ay + j < x.h; j++)
             for (int i = std::max(0, -ax); i < w && ax + i < x.w; i++) {
+                if (i == edge && ay + j >= hidden0 && ay + j < hidden1 && w > 2 * edge) i = w - edge;
                 if (i == edge && j >= edge && j < h - edge && w > 2 * edge) {
                     if (!stroke && alpha == 255) rect(ax + i, ay + j, w - 2 * edge, 1, col);
                     else if (!stroke) for (int k = i; k < w - edge; k++) dot(ax + k, ay + j, col, alpha);
@@ -259,12 +273,13 @@ struct App {
         clickX = clickY = -1;
         return true;
     }
+    bool tapped(int ax, int ay, int w, int h) { int d = fingers ? p(8) : 0; return hit(ax - d / 3, ay - d, w + d / 3 * 2, h + 2 * d); }
     bool button(int &ax, int y, const char *label, bool on = false) {
         int w = textW(label) + p(20), h = p(24);
         if (on || (menu.empty() && over(ax, y, w, h))) round(ax, y, w, h, p(6), on ? t.select : t.hover);
         text(ax + p(10), midY(y, h), label, on ? t.accent : t.muted);
         ax += w + p(4);
-        return hit(ax - w - p(4), y, w, h);
+        return tapped(ax - w - p(4), y, w, h);
     }
 
     const vector<Area> &merged() const { return B.sheets[B.cur].merged; }
@@ -303,9 +318,9 @@ struct App {
     bool full(int v, int k) const { auto q = cell(v, k); return q && q->len; }
     void reveal(int v, int k) {
         int n = rowsShown();
-        if (v >= frozen()) { if (v < top + frozen()) top = v - frozen(); if (v >= top + n) top = v - n + 1; }
-        if (k < left) left = k;
-        while (left < k && colX(k) + colW(k) > wide() - p(12)) left++;
+        if (v >= frozen()) { if (v <= top + frozen()) top = v - frozen(), oy = 0; if (v >= top + n) top = v - n + 1; }
+        if (k <= left) left = k, ox = 0;
+        while (left < k && colX(k) + colW(k) > wide() - p(12)) left++, ox = 0;
     }
     void move(int v, int k, bool extend = false) {
         v = std::clamp(v, 0, rowMax());
@@ -406,7 +421,7 @@ struct App {
     }
     void title() { x.setTitle((B.dirty ? "* " : "") + (B.path.empty() ? "Untitled" : B.path.substr(B.path.rfind('/') + 1)) + " - rulo"); }
     void reset() {
-        r = c = r2 = c2 = top = left = 0;
+        r = c = r2 = c2 = top = left = ox = oy = 0;
         held = -1;
         shots.clear();
         filtered = editing = false;
@@ -500,8 +515,9 @@ struct App {
         static const float mixes[] = {.82f, .62f, .35f, 0, -.28f, -.55f};
         return mix(base[col], mixes[row] < 0 ? 0 : 0xffffff, fabsf(mixes[row]));
     }
-    int paletteW() const { return p(10 * 26 + 20); }
-    int paletteH() const { return p(6 * 26 + 58); }
+    int swatchW() const { return fingers ? std::min(p(33), (x.w - p(24)) / 10) : p(26); }
+    int paletteW() const { return 10 * swatchW() + p(20); }
+    int paletteH() const { return 6 * swatchW() + p(58); }
     void paint(u32 v) {
         bool fill = palette == FillColor;
         palette = None;
@@ -522,10 +538,10 @@ struct App {
         text(menuX + p(14), midY(menuY + p(8), p(30)), none, t.text);
         if (hit(menuX, menuY + p(6), w, p(34))) { paint(0); again = true; return; }
         for (int i = 0; i < 60; i++) {
-            int ax = menuX + p(10 + i % 10 * 26), ay = menuY + p(46 + i / 10 * 26);
-            bool on = over(ax, ay, p(26), p(26));
-            round(ax + p(on ? 1 : 3), ay + p(on ? 1 : 3), p(on ? 24 : 20), p(on ? 24 : 20), p(6), swatch(i % 10, i / 10));
-            if (hit(ax, ay, p(26), p(26))) { paint(swatch(i % 10, i / 10) | 0xff000000); again = true; return; }
+            int z = swatchW(), ax = menuX + p(10) + i % 10 * z, ay = menuY + p(46) + i / 10 * z;
+            bool on = over(ax, ay, z, z);
+            round(ax + p(on ? 1 : 3), ay + p(on ? 1 : 3), z - p(on ? 2 : 6), z - p(on ? 2 : 6), p(6), swatch(i % 10, i / 10));
+            if (hit(ax, ay, z, z)) { paint(swatch(i % 10, i / 10) | 0xff000000); again = true; return; }
         }
         if (clickX >= 0) { if (!hit(menuX, menuY, w, h)) palette = None; again = true; }
     }
@@ -706,7 +722,7 @@ struct App {
                     for (int k = i ? 0 : c + 1; k < (i == rows ? std::min(c + 1, len) : len); k++) if (has(row, k)) { got[part] = {v, k}; return; }
                 }
             });
-            for (auto [v, k] : got) if (v >= 0) { move(v, k); say("F3 for next match"); return; }
+            for (auto [v, k] : got) if (v >= 0) { move(v, k); say(fingers ? "" : "F3 for next match"); return; }
         }
         say("No matches for \"" + needle + "\"");
     }
@@ -786,8 +802,64 @@ struct App {
             title();
         }
     }
-    void go(int s) { commit(); B.cur = s; filtered = false; held = -1; top = left = 0; move(0, 0); }
-    void setZoom(float z) { zoom = std::clamp(z, .6f, 3.f); scale = base * zoom; clearFont(); }
+    void go(int s) { commit(); B.cur = s; filtered = false; held = -1; top = left = ox = oy = 0; move(0, 0); }
+    void setZoom(float z) {
+        zoom = std::clamp(z, .6f, fingers ? 2.4f : 3.f);
+        gs = base * zoom;
+        if (!fingers) { scale = ui = gs; clearFont(); headDigit = digitAdv; return; }
+        if (scale != base || glyphs.empty()) { scale = ui = base; clearFont(); }
+        swapFace();
+        scale = gs;
+        clearFont();
+        headDigit = digitAdv;
+        swapFace();
+    }
+    void pan(int dx, int dy) {
+        if (grabbed || asking || settings || help || palette || smart) return;
+        if (!menu.empty()) { if (menuH() > x.h) menuY -= dy; return; }
+        if (chat && mx >= x.w - side() && my >= bar()) { scrollChat(-dy); return; }
+        int rh = rowH(), last = filtered ? std::max(0, rowCount() - 1 - frozen()) : std::max(top, rowCount() + 100 - rowsShown());
+        i64 at = std::clamp<i64>(i64(top) * rh + oy + dy, 0, i64(last) * rh);
+        top = at / rh, oy = at % rh;
+        for (ox += dx; ox < 0 && left > 0;) ox += colW(--left);
+        for (int end = std::max({left, colCount() + 5, 26}); left < end && ox >= colW(left);) ox -= colW(left++);
+        ox = std::clamp(ox, 0, colW(left) - 1);
+    }
+    void pinch(float f) {
+        if (asking || settings || help || palette || smart || prompt || !menu.empty() || side() == x.w) return;
+        float was = gs;
+        int ax = mx - headW(), ay = my - gridY() - headH(), sx = ax + ox, sy = ay + oy;
+        setZoom(zoom * f);
+        ox = sx * gs / was - ax, oy = 0;
+        pan(0, int(sy * gs / was) - ay);
+    }
+    bool near_(int ax, int ay) const { return abs(mx - ax) <= u(22) && abs(my - ay) <= u(22); }
+    void hold() {
+        grabbed = false;
+        if (asking || settings || help || palette || smart || prompt || !menu.empty() || !inGrid(my) || side() == x.w || mx >= wide()) return;
+        int y0 = gridY() + headH(), hw = headW(), sx, sy, sl;
+        bool cols = r1() >= rowMax(), rows = c1() >= MaxCols - 1;
+        thumb(true, sx, sy, sl);
+        if (fingers && !editing && !cols && !rows) {
+            int ax = colX(c0()), ay = rowY(r0()), bx = colX(c1()) + colW(c1()), by = rowY(r1()) + rowH();
+            bool low = near_(bx, by) && by > y0, high = !low && near_(ax, ay) && ay >= y0 - p(4) && c0() >= left;
+            if (low || high) {
+                int a = r0(), b = c0(), d = r1(), e = c1();
+                r = low ? a : d, c = low ? b : e, r2 = low ? d : a, c2 = low ? e : b;
+                drag = Selecting;
+            }
+        }
+        if (drag == Idle && mx >= sx - u(fingers ? 14 : 4) && my >= sy && my < sy + sl) drag = ScrollV, grab = my - sy;
+        else if (drag == Idle && !editing) {
+            int e = onEdge(mx, my), v = hitRow(my), k = hitCol(mx);
+            if (e >= 0) drag = Sizing, dragCol = e, dragX = mx, dragW = colW(e);
+            else if (fingers && my < y0 && mx > hw && cols && k >= c0() && k <= c1()) drag = SelCols;
+            else if (fingers && mx < hw && my > y0 && rows && v >= r0() && v <= r1()) drag = SelRows;
+            else if (int was = held; was >= 0 && (clicks = 1, pickChart(1)) && held != was) held = was, drag = Idle;
+            else if (!fingers && was < 0 && onHandle(mx, my)) drag = Filling, fr = r1(), fc = c1();
+        }
+        grabbed = drag != Idle;
+    }
     float base = 1;
 
     void act(Act a) {
@@ -832,7 +904,7 @@ struct App {
         case Cut: copy(true); break;
         case Copy: copy(false); break;
         case Paste:
-            if (owner && !clip.empty()) paste(vector(clip), true);
+            if (owner && !clip.empty() && !fingers) paste(vector(clip), true);
             else x.ask(now);
             break;
         case Clear: clear(); break;
@@ -876,9 +948,10 @@ struct App {
         case ZoomIn: setZoom(zoom + .1f); break;
         case ZoomOut: setZoom(zoom - .1f); break;
         case ZoomReset: setZoom(1); break;
-        case MainMenu: menu = {{"Open", "Ctrl+O", Open}, {"Save", "Ctrl+S", Save}, {"Save as", "Ctrl+Shift+S", SaveAs}, {"-Find", "Ctrl+F", Find}, {frozen() ? "Unfreeze first row" : "Freeze first row", "", Freeze}, {"-Settings", "Ctrl+,", Settings}, {"Shortcuts", "F1", Help}, {"Assistant", "Ctrl+J", Assistant}}; menuPick = -1;
+        case MainMenu: menu = {{"Open", "Ctrl+O", Open}, {"Save", "Ctrl+S", Save}, {"Save as", "Ctrl+Shift+S", SaveAs}, {"-Find", "Ctrl+F", Find}, {frozen() ? "Unfreeze first row" : "Freeze first row", "", Freeze}, {"-Settings", "Ctrl+,", Settings}, {fingers ? "Gestures" : "Shortcuts", "F1", Help}, {"Assistant", "Ctrl+J", Assistant}}; menuPick = -1;
+            if (fingers) { menu.insert(menu.begin(), {"New", "", New}); if (!needle.empty()) menu.insert(menu.begin() + 5, {"Find next", "", FindNext}); }
 #ifdef __EMSCRIPTEN__
-            if (known = x.recent(); !known.empty()) menu.insert(menu.begin() + 1, {"Open recent", "", Recent});
+            if (known = x.recent(); !known.empty()) menu.insert(menu.begin() + 1 + fingers, {"Open recent", "", Recent});
 #endif
             break;
 #ifdef __EMSCRIPTEN__
@@ -893,7 +966,7 @@ struct App {
 #endif
         case FormatMenu: menu = {{"Automatic", "1234.5", AsGeneral}, {"Number", "1,234.50", AsNumber}, {"Currency", "$1,234.50", AsMoney}, {"Percent", "12.50%", AsPercent}, {"Date", "2026-12-28", AsDate}, {"-More decimals", "", MoreDec}, {"Fewer decimals", "", LessDec}}; menuPick = -1; break;
         case StyleMenu: menu = {{"Bold", "Ctrl+B", BoldText}, {"Italic", "Ctrl+I", ItalicText}, {"Underline", "Ctrl+U", UnderlineText}, {"Strikethrough", "", StrikeText}, {"-Left", "", AlignLeft}, {"Center", "", AlignCenter}, {"Right", "", AlignRight}}; menuPick = -1; break;
-        case Assistant: chat = typing = !chat; if (chat) reveal(r, c); break;
+        case Assistant: chat = typing = !chat; typing = typing && !fingers; if (chat) reveal(r, c); break;
         case AgentMenu:
             menu = {
 #ifndef __EMSCRIPTEN__
@@ -958,8 +1031,122 @@ struct App {
         case ChartRange: if (chosen_()) askFor(ChartRange, reach(*chosen_())); break;
         case ChartDelete: if (chosen_()) { Step k = kit(B.cur); k.kit->charts.erase(k.kit->charts.begin() + held); held = -1; vector<Step> st; step(st, std::move(k)); edit(std::move(st)); } break;
         case Update: if (!install.pid) install.start({selfPath(), "--update"}); break;
+        case EditCell: startEdit(); break;
+        case Total: {
+            csv.finish();
+            vector<Step> st;
+            bool alone = one();
+            int from = alone ? r - numbersAbove() : r0(), b0 = alone ? c : c0(), b1 = alone ? c : c1(), row = alone ? r : std::max(r1(), from + 1), end = r1() + !alone;
+            for (int k = b0; k <= b1; k++) if (row < MaxRows - 1 && full(row, k)) row++, k = b0 - 1;
+            for (int k = b0; k <= b1; k++) put(st, B.cur, row, k, typed("=SUM(" + areaStr({B.cur, k, from, k, std::min(row, end) - 1}) + ")"));
+            edit(std::move(st));
+            move(row, b0);
+            break;
+        }
         case None: break;
         }
+    }
+    int numbersAbove() const {
+        int n = 0;
+        while (n < std::min(r, 5000) && full(r - n - 1, c) && cellValue(B.cur, r - n - 1, c).t == Num) n++;
+        return n;
+    }
+    struct Key { const char *label; Act act; bool on = false; };
+    vector<vector<Key>> deck() {
+        if (const Chart *h = chosen_()) {
+            vector<vector<Key>> v{{{"Columns", ChartColumn, h->kind == Chart::Column}, {"Bars", ChartBar, h->kind == Chart::Bar}, {"Lines", ChartLine, h->kind == Chart::Line}, {"Pie", ChartPie, h->kind == Chart::Pie}}, {{"Title", ChartTitle}, {"Data range", ChartRange}}, {{"Delete chart", ChartDelete}}};
+            if (h->kind < Chart::Line && h->series.size() > 1) v[2].insert(v[2].begin(), {"Stacked", ChartStack, h->stacked});
+            return v;
+        }
+        bool cols = r1() >= rowMax(), rows = c1() >= MaxCols - 1, alone = one(), ready = owner && !clip.empty();
+        const Cell *q = cell(r, c);
+        int look = q ? q->style : 0;
+        vector<vector<Key>> v;
+        if (alone && !full(r, c)) v.push_back({{"Type", EditCell}, {"Paste", Paste, ready}});
+        else {
+            v.push_back({{"Cut", Cut}, {"Copy", Copy}, {"Paste", Paste, ready}, {"Clear", Clear}});
+            if (alone) v.push_back({{"Edit cell", EditCell}});
+        }
+        if (cols && !rows) v.push_back({{"Sort A to Z", SortUp}, {"Sort Z to A", SortDown}}), v.push_back({{"Insert left", ColLeft}, {"Insert right", ColRight}});
+        if (rows && !cols) v.push_back({{"Insert above", RowAbove}, {"Insert below", RowBelow}});
+        if (filtered) v.push_back({{"Clear filter", Unfilter}});
+        else if (cols && !rows) v.push_back({{"Filter", Filter}});
+        if (!cols && !rows && !filtered) {
+            if (alone ? !full(r, c) && numbersAbove() > 1 : sumText.starts_with("Sum")) v.push_back({{alone ? "Sum above" : "Sum", Total}});
+            if (!alone && sumText.starts_with("Sum")) v.back().push_back({"Insert chart", AddChart});
+        }
+        if (!cols && !rows && r1() > r0() && !alone) v.push_back({{"Fill down", FillDown}, {"Merge cells", MergeCells}});
+        else if (!cols && !rows && !alone) v.push_back({{"Merge cells", MergeCells}});
+        else if (alone && r0() + c0() != r1() + c1()) v.push_back({{"Split cells", SplitCells}});
+        v.push_back({{"Bold", BoldText, !!(look & Bold)}, {"Italic", ItalicText, !!(look & Italic)}, {"Underline", UnderlineText, !!(look & Underline)}, {"Strike", StrikeText, !!(look & Strike)}, {"", AlignLeft, !!(look & Left)}, {"", AlignCenter, !!(look & Center)}, {"", AlignRight, !!(look & Right)}});
+        v.push_back({{"Fill color", FillColor}, {"Text color", TextColor}});
+        v.push_back({{"Borders", BorderMenu}, {"Number format", FormatMenu}});
+        if (cols && !rows) v.push_back({{"Delete column", ColDelete}});
+        if (rows && !cols) v.push_back({{"Delete row", RowDelete}});
+        return v;
+    }
+    int fabX() const { return wide() - u(64); }
+    int fabY() const { return footY() - u(62); }
+    bool fab() const { return fingers && !editing && !keys && !prompt && !asking && !settings && !help && !palette && menu.empty() && side() != x.w; }
+    Area deckBox(int n) const {
+        int h = n * p(44) + p(12), w = std::min(p(310), wide() - u(24)), room = fabY() - u(10);
+        if (h <= room - p(8)) return {0, wide() - w - u(12), room - h, w, h};
+        h = std::min(h, x.h - p(12));
+        w = std::min(w, fabX() - u(16));
+        return {0, fabX() - w - u(8), x.h - h - p(6), w, h};
+    }
+    void openDeck() {
+        Area box = deckBox(deck().size());
+        int y0 = gridY() + headH() + frozen() * rowH(), over_ = held >= 0 || r1() >= rowMax() || r0() < frozen() ? 0 : std::min(rowY(r1()) + rowH() + u(12) - box.r0, rowY(r0()) - y0 - u(8));
+        if (over_ > 0) grabbed = false, pan(0, over_);
+        smart = true;
+    }
+    void drawFab() {
+        int ax = fabX(), ay = fabY(), d = u(50);
+        float cx = ax + d / 2.f, cy = ay + d / 2.f, k = scale, w = 2 * scale;
+        for (int j = ay - p(6); j < std::min(x.h, ay + d + p(12)); j++) for (int i = ax - p(9); i < std::min(x.w, ax + d + p(9)); i++) {
+            float q = hypotf(i - cx, j - cy - 3 * k) - d / 2.f;
+            if (q > -4 * k && q < 8 * k) dot(i, j, t.shadow, (isDark ? 80 : 32) * std::min(1.f, 1 - q / (8 * k)));
+        }
+        round(ax, ay, d, d, d, t.accent);
+        auto line_ = [&](float a, float b, float e, float f) { stroke(cx + a * k, cy + b * k, cx + e * k, cy + f * k, w, t.bg); };
+        bool cols = r1() >= rowMax(), rows = c1() >= MaxCols - 1;
+        if (smart) line_(-6, -6, 6, 6), line_(6, -6, -6, 6);
+        else if (held >= 0) line_(-6, 7, -6, 0), line_(0, 7, 0, -7), line_(6, 7, 6, -3);
+        else if (cols != rows) line_(-8, -6, 8, -6), line_(-8, 0, 4, 0), line_(-8, 6, 0, 6);
+        else if (!one()) line_(6, -7, -6, -7), line_(-6, -7, 1, 0), line_(1, 0, -6, 7), line_(-6, 7, 6, 7);
+        else if (full(r, c)) line_(-7, 7, -6, 2), line_(-7, 7, -2, 6), line_(-6, 2, 3, -7), line_(-2, 6, 7, -3), line_(3, -7, 7, -3);
+        else line_(-8, 0, 8, 0), line_(0, -8, 0, 8);
+    }
+    void drawDeck() {
+        auto rows = deck();
+        Area box = deckBox(rows.size());
+        int ax = box.c0, ay = box.r0, w = box.c1, h = box.r1, rh = (h - p(12)) / rows.size();
+        popup(ax, ay, w, h);
+        for (size_t i = 0; i < rows.size(); i++) for (size_t j = 0, n = rows[i].size(); j < n; j++) {
+            Key &q = rows[i][j];
+            int bx = ax + p(6) + (w - p(12)) * j / n, bw = (w - p(12)) / n, by = ay + p(6) + i * rh;
+            bool style = q.act == BoldText || q.act == ItalicText || q.act == UnderlineText || q.act == StrikeText, side_ = q.act == AlignLeft || q.act == AlignCenter || q.act == AlignRight;
+            round(bx + p(2), by + p(2), bw - p(4), rh - p(4), p(8), q.on ? t.accent : t.hover);
+            u32 col = q.on ? t.bg : q.act == ChartDelete || q.act == ColDelete || q.act == RowDelete ? 0xe0565b : t.text;
+            if (side_) for (int l = 0; l < 3; l++) {
+                int len = p(l == 1 ? 8 : 14), lx = bx + bw / 2 - p(7) + (q.act == AlignLeft ? 0 : (p(14) - len) / (q.act == AlignCenter ? 2 : 1));
+                round(lx, by + rh / 2 - p(6) + l * p(5), len, std::max(2, p(2)), p(1), col);
+            } else {
+                string label(q.label, style ? 1 : strlen(q.label));
+                int look = q.act == BoldText ? Bold : q.act == ItalicText ? Italic : q.act == UnderlineText ? Underline : q.act == StrikeText ? Strike : 0;
+                text(bx + (bw - textW(label, look)) / 2, midY(by, rh), label, col, bx, bx + bw, look);
+            }
+            if (!hit(bx, by, bw, rh)) continue;
+            again = true;
+            if (!style && !side_ && !(q.act >= ChartColumn && q.act <= ChartStack)) smart = false;
+            fromDeck = true;
+            act(q.act);
+            menuX = x.w, menuY = footY() - u(12) - (palette ? paletteH() : menuH());
+            if (!menu.empty() || palette) menuX = wide() - u(12) - (palette ? paletteW() : menuW());
+            return;
+        }
+        if (clickX >= 0) { if (!hit(ax, ay, w, h)) smart = false; clickX = clickY = -1; again = true; }
     }
     static string config() { return configDir() + "/settings"; }
     void keep() {
@@ -979,7 +1166,7 @@ struct App {
         if (!editing || picking || line.s[0] != '=' || line.a != line.b) return v;
         string k = token(at);
         if (k.empty()) return v;
-        for (auto &f : fns) if (string_view(f.name).starts_with(k) && v.size() < 8) v.push_back(&f);
+        for (auto &f : fns) if (string_view(f.name).starts_with(k) && v.size() < (fingers ? 4 : 8)) v.push_back(&f);
         return v;
     }
     const Fn *enclosing() const {
@@ -1008,7 +1195,9 @@ struct App {
     }
 
     void popup(int ax, int ay, int w, int h) {
+        hidden0 = ay, hidden1 = ay + h;
         for (int i = p(10); i > 0; i -= std::max(1, p(2))) round(ax - i, ay - i + p(4), w + 2 * i, h + 2 * i, p(10) + i, t.shadow, isDark ? 22 : 6);
+        hidden0 = hidden1 = 0;
         round(ax, ay, w, h, p(10), t.panel);
         if (isDark) round(ax, ay, w, h, p(10), t.edge, 255, 1);
     }
@@ -1095,36 +1284,38 @@ struct App {
     }
     int under() const { return gridY() + headH() + (top ? frozen() * rowH() : 0); }
     std::pair<int, int> corner(const Chart &h) const {
-        i64 ax = headW() + p(h.dx);
-        if (h.c >= left) ax = colX(h.c) + p(h.dx);
+        i64 ax = headW() - ox + g(h.dx);
+        if (h.c >= left) ax = colX(h.c) + g(h.dx);
         else for (int k = left; k-- > h.c && ax > -p(8000);) ax -= colW(k);
-        return {ax, std::clamp(gridY() + headH() + i64(h.r - top) * rowH() + p(h.dy), -i64(1000000), i64(1000000))};
+        return {ax, std::clamp(gridY() + headH() + i64(h.r - top) * rowH() - oy + g(h.dy), -i64(1000000), i64(1000000))};
     }
     void place(Chart &h, int ax, int ay) {
         int y0 = gridY() + headH();
         if (!left) ax = std::max(ax, headW());
         if (!top) ay = std::max(ay, y0);
         h.c = ax < headW() ? left : hitCol(ax);
-        h.dx = (ax - colX(h.c)) / scale;
+        h.dx = (ax - colX(h.c)) / gs;
+        ay += oy;
         h.r = top + std::max(0, ay - y0) / rowH();
-        h.dy = (ay - y0 - (h.r - top) * rowH()) / scale;
+        h.dy = (ay - y0 - (h.r - top) * rowH()) / gs;
     }
     bool pickChart(int b) {
         auto &list = B.sheets[B.cur].charts;
         for (int i = list.size(); i-- > 0;) {
             auto [ax, ay] = corner(list[i]);
-            int w = p(list[i].w), h = p(list[i].h);
+            int w = g(list[i].w), h = g(list[i].h), k = fingers ? u(28) : p(16);
             if (my < under() || mx < headW() || !over(ax, ay, w, h)) continue;
             held = i;
-            if (b == 3) {
+            if (b == 3 && fingers) openDeck();
+            else if (b == 3) {
                 Chart &q = list[i];
-                auto on = [&](int k) { return q.kind == k ? "In use" : ""; };
+                auto on = [&](int n) { return q.kind == n ? "In use" : ""; };
                 menu = {{"Columns", on(Chart::Column), ChartColumn}, {"Bars", on(Chart::Bar), ChartBar}, {"Lines", on(Chart::Line), ChartLine}, {"Pie", on(Chart::Pie), ChartPie}, {"-Title", "", ChartTitle}, {"Data range", "", ChartRange}, {"-Delete", "Del", ChartDelete}};
                 if (q.kind < Chart::Line && q.series.size() > 1) menu.insert(menu.begin() + 4, {"-Stacked", q.stacked ? "On" : "Off", ChartStack});
                 menuX = mx, menuY = my, menuPick = -1;
             } else if (clicks > 1) act(ChartTitle);
             else {
-                drag = mx > ax + w - p(16) && my > ay + h - p(16) ? Stretching : Moving;
+                drag = mx > ax + w - k && my > ay + h - k ? Stretching : Moving;
                 dragX = drag == Moving ? mx - ax : ax + w - mx, dragW = drag == Moving ? my - ay : ay + h - my;
                 dragged = list[i];
             }
@@ -1303,7 +1494,7 @@ struct App {
         for (int i = 0; i < (int)list.size(); i++) {
             const Chart &h = list[i];
             auto [ax, ay] = corner(h);
-            int w = p(h.w), hh = p(h.h);
+            int w = g(h.w), hh = g(h.h);
             if (ax >= wide() || ay >= fy || ax + w <= hw || ay + hh <= y0) continue;
             string key = h.title;
             auto add = [&](u64 v) { key.append((char *)&v, sizeof v); };
@@ -1328,9 +1519,9 @@ struct App {
                 put_(ax, ay, w, k, t.accent), put_(ax, ay + hh - k, w, k, t.accent), put_(ax, ay, k, hh, t.accent), put_(ax + w - k, ay, k, hh, t.accent);
                 put_(ax + w - p(10), ay + hh - p(10), p(10), p(10), t.accent);
             }
-            if (my > y0 && my < fy && mx > hw && mx < wide() && over(ax, ay, w, hh)) tip = s.n && mx - ax >= s.l && mx - ax < s.r && my - ay >= s.t && my - ay < s.b ? i : -1;
+            if (!fromDeck && my > y0 && my < fy && mx > hw && mx < wide() && over(ax, ay, w, hh)) tip = s.n && mx - ax >= s.l && mx - ax < s.r && my - ay >= s.t && my - ay < s.b ? i : -1;
         }
-        if (tip < 0 || drag != Idle || !menu.empty() || prompt || settings || asking || help || palette) return;
+        if (tip < 0 || drag != Idle || !menu.empty() || prompt || settings || asking || help || palette || smart) return;
         const Chart &h = list[tip];
         Shot &s = shots[tip];
         auto [ax, ay] = corner(h);
@@ -1429,7 +1620,13 @@ struct App {
         int ln = std::max(2, p(2));
         box(r0(), c0(), r1(), c1(), [&](int a, int b, int w, int h) { if (many) round(a - 1, b - 1, w + 1, h + 1, p(3), t.accent, 110, 1); });
         box(me.r0, me.c0, me.r1, me.c1, [&](int a, int b, int w, int h) { round(a - 1, b - 1, w + 1, h + 1, p(4), t.accent, 255, ln); });
-        if (!editing) box(r1(), c1(), r1(), c1(), [&](int a, int b, int w, int h) { round(a + w - p(5), b + h - p(5), p(9), p(9), p(5), t.bg); round(a + w - p(4), b + h - p(4), p(7), p(7), p(4), t.accent); });
+        if (fingers && !editing && held < 0) {
+            auto knob = [&](int a, int b) { int z = u(7); round(a - z - u(2), b - z - u(2), 2 * z + u(4), 2 * z + u(4), z + u(2), t.bg); round(a - z, b - z, 2 * z, 2 * z, z, t.accent); };
+            bool all = r1() >= rowMax(), row = c1() >= MaxCols - 1;
+            if (all && !row) box(top + frozen(), c1(), top + frozen(), c1(), [&](int a, int, int w, int) { round(a + w - u(3), gy + u(4), u(5), hh - u(8), u(3), t.accent); });
+            if (!all && !row) box(r0(), c0(), r0(), c0(), [&](int a, int b, int, int) { knob(a, b); }), box(r1(), c1(), r1(), c1(), [&](int a, int b, int w, int h) { knob(a + w - 1, b + h - 1); });
+        }
+        if (!editing && !fingers) box(r1(), c1(), r1(), c1(), [&](int a, int b, int w, int h) { round(a + w - p(5), b + h - p(5), p(9), p(9), p(5), t.bg); round(a + w - p(4), b + h - p(4), p(7), p(7), p(4), t.accent); });
         if (drag == Filling) box(std::min(r0(), fr), std::min(c0(), fc), std::max(r1(), fr), std::max(c1(), fc), [&](int a, int b, int w, int h) { round(a - 1, b - 1, w + 1, h + 1, p(4), t.accent, 160, 1); });
         if (picking) box(std::min(pr, pr2), std::min(pc, pc2), std::max(pr, pr2), std::max(pc, pc2), [&](int a, int b, int w, int h) { round(a - 1, b - 1, w + 1, h + 1, p(4), 0xe08a3c, 255, ln); });
         if (!B.sheets[B.cur].charts.empty()) drawCharts();
@@ -1453,9 +1650,9 @@ struct App {
     int spanRows() const { return std::max({rowCount() + (filtered ? 0 : 20), top + rowsShown(), 100}); }
     int spanCols() const { return std::max(colCount() + 5, left + 26); }
     void thumb(bool vertical, int &ax, int &ay, int &len) const {
-        int y0 = gridY() + headH(), h = footY() - y0 - p(12), hw = headW(), w = wide() - hw - p(12);
-        if (vertical) { len = std::max<i64>(p(28), i64(h) * rowsShown() / spanRows()); ax = wide() - p(8); ay = y0 + i64(h - len) * top / std::max(1, spanRows() - rowsShown()); }
-        else { len = std::max(p(28), w * 10 / spanCols()); ax = hw + i64(w - len) * left / std::max(1, spanCols() - 10); ay = footY() - p(8); }
+        int y0 = gridY() + headH(), h = footY() - y0 - u(12), hw = headW(), w = wide() - hw - u(12);
+        if (vertical) { len = std::max<i64>(u(fingers ? 44 : 28), i64(h) * rowsShown() / spanRows()); ax = wide() - u(8); ay = y0 + i64(h - len) * top / std::max(1, spanRows() - rowsShown()); }
+        else { len = std::max(u(28), w * 10 / spanCols()); ax = hw + i64(w - len) * left / std::max(1, spanCols() - 10); ay = footY() - u(8); }
     }
     void summary() {
         u64 key[] = {B.clock, u64(r0()), u64(r1()), u64(c0()), u64(c1()), u64(B.cur) << 1 | filtered, csv.buf ? csv.at : B.sheets[B.cur].rows.size()};
@@ -1479,23 +1676,65 @@ struct App {
                 }
             }
         });
-        if (a.n) sumText = "Sum " + localize(general(a.sum, 12)) + "     Average " + localize(general(a.sum / a.n, 8)) + "     Min " + localize(general(a.lo, 10)) + "     Max " + localize(general(a.hi, 10)) + "     ";
+        if (a.n) sumText = fingers ? "Sum " + localize(general(a.sum, 10)) + "   Average " + localize(general(a.sum / a.n, 6)) + "   " : "Sum " + localize(general(a.sum, 12)) + "     Average " + localize(general(a.sum / a.n, 8)) + "     Min " + localize(general(a.lo, 10)) + "     Max " + localize(general(a.hi, 10)) + "     ";
         if (a.hits) sumText += "Count " + std::to_string(u64(a.hits));
     }
-    void draw() {
+    void scene() {
+        int sx = std::exchange(ox, 0), sy = std::exchange(oy, 0), W = x.w, H = x.h;
+        if (fingers) swapFace();
+        x.w += sx, x.h += sy;
         px.resize(size_t(x.w) * x.h);
         grid();
+        int hw = headW(), y0 = gridY() + headH() + frozen() * rowH();
+        for (int j = gridY(); (sx || sy) && j < H; j++) {
+            u32 *to = &px[size_t(j) * W], *from = &px[size_t(j < y0 ? j : j + sy) * x.w];
+            memmove(to, from, hw * 4), memmove(to + hw, from + hw + sx, (W - hw) * 4);
+        }
+        if (fingers) swapFace();
+        x.w = W, x.h = H, ox = sx, oy = sy;
+        px.resize(size_t(W) * H);
+    }
+    void arrow(int ax, int y, bool back, u32 col) {
+        float d = (back ? 1 : -1) * scale, cx = ax + p(20), cy = y;
+        float at[][2] = {{-6, -3}, {3, -3}, {6, -1.5f}, {7, 1}, {6, 3.5f}, {3, 5}, {-2, 5}, {-6, -3}, {-2.5f, -6.5f}, {-6, -3}, {-2.5f, .5f}};
+        for (int i : {0, 1, 2, 3, 4, 5, 7, 9}) stroke(cx + at[i][0] * d, cy + at[i][1] * scale, cx + at[i + 1][0] * d, cy + at[i + 1][1] * scale, 1.7f * scale, col);
+    }
+    void footTouch(int fy, int fh) {
+        if (editing || keys) {
+            static const char *all[] = {"\u00d7", "=", "(", ")", ":", ",", "+", "-", "*", "/", "\u2713"};
+            for (int i = 0, n = std::size(all); i < n; i++) {
+                int a = x.w * i / n, w = x.w * (i + 1) / n - a;
+                bool end = !i || i == n - 1;
+                if (!end) round(a + p(1), fy + p(5), w - p(2), fh - p(10), p(6), t.hover);
+                text(a + (w - textW(all[i], Bold)) / 2, midY(fy, fh), all[i], end ? t.accent : t.text, 0, 1 << 30, Bold);
+                if (hit(a, fy, w, fh)) { if (end) keys = false; if (!end || editing) key(!i ? 0xff1b : i == n - 1 ? 0xff0d : all[i][0], false, false, false); again = true; }
+            }
+            return;
+        }
+        int w = p(40), ax = x.w - p(4);
+        rect(ax - 2 * w - p(4), fy, x.w, fh, t.bg);
+        arrow(ax - 2 * w, fy + fh / 2, true, B.undo.empty() ? t.edge : t.text), arrow(ax - w, fy + fh / 2, false, B.redo.empty() ? t.edge : t.text);
+        for (int i : {0, 1}) if (hit(ax - (2 - i) * w, fy, w, fh)) { act(i ? Redo : Undo); again = true; }
+    }
+    void draw() {
+        scene();
         if (!menu.empty() && clickX >= 0) {
             int w = menuW(), h = menuH();
             int i = menuAt(clickY);
-            if (hit(menuX, menuY, w, h)) { if (i >= 0) { Act a = menu[i].act; chosen = i; menu.clear(); act(a); } }
+            if (hit(menuX, menuY, w, h)) { if (i >= 0) {
+                Act a = menu[i].act;
+                chosen = i;
+                menu.clear();
+                if (fingers && (editing || prompt || typing) && (a == SelectAll || a == Copy || a == Cut || a == Paste)) key(a == SelectAll ? 'a' : a == Copy ? 'c' : a == Cut ? 'x' : 'v', true, false, false);
+                else act(a);
+            } }
             else { menu.clear(); clickX = clickY = -1; }
-            grid();
+            scene();
         }
-        if (asking || settings || palette) { modalX = clickX; modalY = clickY; clickX = clickY = -1; }
+        if (asking || settings || palette || smart) { modalX = clickX; modalY = clickY; clickX = clickY = -1; }
         if (help && clickX >= 0) { help = false; clickX = clickY = -1; }
         if (prompt && clickX >= 0) {
-            int w = std::min(p(620), x.w - p(40)), ax = (x.w - w) / 2, ay = bar() + p(8);
+            int w = std::min(p(620), x.w - p(fingers ? 16 : 40)), ax = (x.w - w) / 2, ay = bar() + p(8);
             int n = std::min<int>(list.size(), 12), from = std::clamp(pickItem - 11, 0, std::max(0, (int)list.size() - n));
             if (hit(ax, ay + p(62), w, n * p(26))) { pickItem = from + (my - ay - p(62)) / p(26); accept(); }
             else if (!(clickX >= ax && clickX < ax + w && clickY >= ay && clickY < ay + p(62))) { prompt = after = None; clickX = clickY = -1; }
@@ -1508,15 +1747,19 @@ struct App {
         else if (c1() - c0() >= MaxCols - 1) name = std::to_string(rowAt(r0()) + 1) + (r != r2 ? ":" + std::to_string(rowAt(r1()) + 1) : "");
         else if (!one()) name = refStr({c0(), std::max(0, rowAt(r0()))}) + ":" + refStr({c1(), std::max(0, rowAt(r1()))});
         int nameW = std::max(p(64), textW(name) + p(24)), fx = p(12) + nameW + p(10), edge = dots - p(8);
+        bool full_ = fingers && editing;
         round(p(12), p(9), nameW, p(28), p(7), over(p(12), p(9), nameW, p(28)) ? t.hover : t.select);
         text(p(12) + (nameW - textW(name)) / 2, midY(p(9), p(28)), name, t.accent);
-        if (hit(p(12), p(9), nameW, p(28))) act(Goto);
+        if (tapped(p(12), p(9), nameW, p(28))) act(Goto);
+        if (full_) edge = x.w;
+        else {
         bool top_ = !menu.empty() && menu[0].act == Open;
         if (top_ || over(dots, p(8), p(32), p(30))) round(dots, p(8), p(32), p(30), p(7), t.hover);
         for (int i = -1; i <= 1; i++) round(dots + p(16) + i * p(6) - p(1), bar() / 2 - p(1), std::max(3, p(3)), std::max(3, p(3)), p(2), t.muted);
-        if (hit(dots, p(8), p(32), p(30))) { act(MainMenu); menuX = x.w - menuW() - p(12); menuY = bar(); }
-        edge -= textW("AI") + p(20);
-        if (int b = edge; button(b, p(11), "AI", chat)) act(Assistant);
+        if (tapped(dots, p(8), p(32), p(30))) { act(MainMenu); menuX = x.w - menuW() - p(12); menuY = bar(); }
+        const char *ai = fingers && chat ? "Close" : "AI";
+        edge -= textW(ai) + p(20);
+        if (int b = edge; button(b, p(11), ai, chat)) act(Assistant);
         edge -= p(8);
         if (!fresh.empty()) { edge -= textW("Update") + p(20); if (int b = edge; button(b, p(11), install.pid ? "Updating" : "Update", true)) act(Update); edge -= p(8); }
         string file = B.path.empty() ? "" : B.path.substr(B.path.rfind('/') + 1);
@@ -1526,13 +1769,14 @@ struct App {
             bool on = over(edge, p(9), w, p(28));
             round(edge, p(9), w, p(28), p(7), t.accent, on ? 220 : 255);
             text(edge + p(12), midY(p(9), p(28)), "Save", t.bg);
-            if (hit(edge, p(9), w, p(28))) act(Save);
+            if (tapped(edge, p(9), w, p(28))) act(Save);
             edge -= p(12);
         }
-        if (int w = std::min(textW(file), x.w / 4); w) {
+        if (int w = fingers && x.w < p(600) ? 0 : std::min(textW(file), x.w / 4); w) {
             text(edge - w, midY(0, bar()), file, t.muted, edge - w, edge);
             edge -= w + p(12);
             if (B.dirty) { round(edge, bar() / 2 - p(3), p(6), p(6), p(3), t.accent); edge -= p(10); }
+        }
         }
         if (editing) {
             if (clickY >= th && clickY < bar() && clickX >= fx && clickX < edge) inBar = true;
@@ -1545,21 +1789,33 @@ struct App {
         barEnd = edge - p(12);
         int fy = footY(), fh = x.h - fy;
         rect(0, fy, x.w, fh, t.bg);
-        int first = 0;
-        for (int w = 0, s = B.cur; s >= 0; s--) if ((w += textW(B.sheets[s].name) + p(24)) > x.w / 2 && s < B.cur) { first = s + 1; break; }
-        for (int s = first; s < (int)B.sheets.size() && at < x.w / 2; s++) {
+        bool pad = fingers && (editing || keys);
+        int first = 0, room = fingers ? x.w - p(92) : x.w / 2, ty = fy + (fh - p(24)) / 2;
+        for (int w = 0, s = B.cur; s >= 0; s--) if ((w += textW(B.sheets[s].name) + p(24)) > room / (1 + fingers) && s < B.cur) { first = s + 1; break; }
+        for (int s = first; s < (int)B.sheets.size() && at < room && !pad; s++) {
             int from = at;
             bool alt = altX >= 0 && altY >= fy;
-            if (button(at, fy + p(3), B.sheets[s].name.c_str(), s == B.cur)) { if (clicks > 1) act(RenameSheet); else if (s != B.cur) go(s); }
+            if (button(at, ty, B.sheets[s].name.c_str(), s == B.cur)) { if (clicks > 1) act(RenameSheet); else if (s != B.cur) go(s); }
             if (alt && altX >= from && altX < at) { if (s != B.cur) go(s); menu = {{"Rename", "", RenameSheet}, {"Delete", "", DeleteSheet}}; menuX = from; menuY = fy - menuH(); menuPick = -1; }
         }
-        if (button(at, fy + p(3), "+")) act(AddSheet);
+        if (!pad && at < room && button(at, ty, "+")) act(AddSheet);
         altX = altY = -1;
         summary();
         string foot = csv.buf ? "Loading " + std::to_string(B.sheets[0].rows.size()) + " rows..." : sumText;
+        if (fingers) {
+            footTouch(fy, fh);
+            if (foot.empty()) foot = status;
+            if (!foot.empty() && !editing && !smart && side() != x.w) {
+                auto rows = wrap(foot, wide() - p(114));
+                int w = std::min(textW(foot) + p(28), wide() - p(86)), h = p(14) + rows.size() * p(19), ax = p(8), ay = fy - h - p(10);
+                popup(ax, ay, w, h);
+                for (size_t i = 0; i < rows.size(); i++) text(ax + p(14), midY(ay + p(7) + i * p(19), p(19)), string_view(foot).substr(rows[i].first, rows[i].second), t.muted);
+            }
+            foot.clear();
+        }
         int fw = textW(foot);
         text(wide() - fw - p(16), midY(fy, fh), foot, t.muted, at);
-        text(at + p(4), midY(fy, fh), status, t.muted, 0, wide() - fw - p(28));
+        if (!fingers) text(at + p(4), midY(fy, fh), status, t.muted, 0, wide() - fw - p(28));
 
         if (chat) drawChat();
         if (editing) hints();
@@ -1567,30 +1823,37 @@ struct App {
         if (!menu.empty()) {
             int w = menuW(), h = menuH();
             menuX = std::clamp(menuX, 0, std::max(0, x.w - w));
-            menuY = std::clamp(menuY, 0, std::max(0, x.h - h));
-            if (menuAt(my) >= 0 && over(menuX, menuY, w, h)) menuPick = menuAt(my);
+            menuY = std::clamp(menuY, fingers ? std::min(0, x.h - h) : 0, std::max(0, x.h - h));
+            if (!fingers && menuAt(my) >= 0 && over(menuX, menuY, w, h)) menuPick = menuAt(my);
             popup(menuX, menuY, w, h);
-            for (int i = 0, ay = menuY + p(6); i < (int)menu.size(); i++, ay += p(30)) {
+            for (int i = 0, ay = menuY + p(6); i < (int)menu.size(); i++, ay += rowM()) {
                 const char *label = menu[i].label;
                 if (*label == '-') { label++; rect(menuX + p(12), ay + p(4), w - p(24), 1, t.edge); ay += p(9); }
-                if (menuPick == i) round(menuX + p(6), ay, w - p(12), p(30), p(6), t.hover);
-                text(menuX + p(16), midY(ay, p(30)), label, t.text);
-                text(menuX + w - p(16) - textW(chord(menu[i].hint)), midY(ay, p(30)), chord(menu[i].hint), t.muted);
+                if (menuPick == i) round(menuX + p(6), ay, w - p(12), rowM(), p(6), t.hover);
+                text(menuX + p(16), midY(ay, rowM()), label, t.text);
+                text(menuX + w - p(16) - textW(hintOf(menu[i])), midY(ay, rowM()), hintOf(menu[i]), t.muted);
             }
         }
         if (help) drawHelp();
         clickX = modalX, clickY = modalY;
         modalX = modalY = -1;
         if (palette) drawPalette();
+        if (fab()) drawFab();
+        if (smart) drawDeck();
         if (settings && !asking) drawSettings();
         if (asking) drawQuestion();
         clickX = clickY = -1;
         if (again) { again = false; draw(); return; }
+#ifdef __EMSCRIPTEN__
+        x.board(fingers && (editing || prompt || typing || keys));
+#endif
         x.image(px);
     }
-    int menuW() const { int w = 0; for (auto &i : menu) w = std::max(w, textW(i.label) + textW(chord(i.hint)) + p(64)); return std::max(w, p(180)); }
-    int menuH() const { int h = p(12); for (auto &i : menu) h += p(*i.label == '-' ? 39 : 30); return h; }
-    int menuAt(int y) const { int ay = menuY + p(6); for (int i = 0; i < (int)menu.size(); i++) { if (*menu[i].label == '-') ay += p(9); if (y >= ay && y < ay + p(30)) return i; ay += p(30); } return -1; }
+    int rowM() const { return p(fingers ? 38 : 30); }
+    string hintOf(const Item &i) const { string h = i.hint; return fingers && (h.starts_with("Ctrl") || h == "Del" || h == "F1") ? string() : string(chord(h.c_str())); }
+    int menuW() const { int w = 0; for (auto &i : menu) w = std::max(w, textW(i.label) + textW(hintOf(i)) + p(64)); return std::max(w, p(180)); }
+    int menuH() const { int h = p(12); for (auto &i : menu) h += rowM() + (*i.label == '-' ? p(9) : 0); return h; }
+    int menuAt(int y) const { int ay = menuY + p(6); for (int i = 0; i < (int)menu.size(); i++) { if (*menu[i].label == '-') ay += p(9); if (y >= ay && y < ay + rowM()) return i; ay += rowM(); } return -1; }
     int altX = -1, altY = -1, modalX = -1, modalY = -1;
     vector<std::pair<u32, u32>> wrap(string_view s, int w) {
         vector<std::pair<u32, u32>> v;
@@ -1625,11 +1888,11 @@ struct App {
         stroke(cx - d, cy - d / 2, cx, cy + d / 2, 1.4f * scale, t.muted);
         stroke(cx, cy + d / 2, cx + d, cy - d / 2, 1.4f * scale, t.muted);
         ax += w;
-        return hit(was, y, w, h);
+        return tapped(was, y, w, h);
     }
     static string nice(string s) { if (s.starts_with("claude-")) s.erase(0, 7); if (s == "xhigh") return "Extra high"; if (!s.empty() && s.find('-') == string::npos) s[0] = up(s[0]); return s; }
     void drawChat() {
-        int ax = wide(), w = side(), y0 = bar(), lh = p(20), in = w - p(64), at = ax + p(8), bx = ax + p(12), bw = w - p(24);
+        int ax = x.w - side(), w = side(), y0 = bar(), lh = p(20), in = w - p(64), at = ax + p(8), bx = ax + p(12), bw = w - p(24);
         u32 back = mix(t.bg, t.hover, .6) & 0xffffff;
         rect(ax, y0, w, x.h - y0, back);
         auto rows = wrap(chatLine.s, in);
@@ -1638,7 +1901,7 @@ struct App {
         int n = std::min<int>(rows.size(), 6), first = std::max(0, caret - n + 1), bh = std::max(n, 2) * lh + p(56), by = x.h - bh - p(12), head = y0 + p(44), y = by - p(16) + chatScroll;
         if (agent.notes.empty()) {
             int ty = head + p(12);
-            text(ax + p(18), ty, "What do you need?", t.text, 0, 1 << 30, Bold);
+            if (by - ty > p(110)) text(ax + p(18), ty, "What do you need?", t.text, 0, 1 << 30, Bold);
             ty += p(32);
             for (auto [name, more] : {std::pair{"Explain this workbook", "What each sheet holds and how they connect"}, {"Find mistakes", "Broken formulas, odd values, duplicates"}, {"Summarize", "Totals and key figures in a new sheet"}, {"Improve the format", "Headers, numbers, widths and colors"}}) {
                 if (ty + p(56) > by - p(56)) break;
@@ -1649,7 +1912,7 @@ struct App {
                 if (hit(bx, ty, bw, p(56))) { chatLine.set(string(name) + ": " + more); sendChat(); }
                 ty += p(64);
             }
-            string where = "Cells it reads are sent to " + (agent.api() && !agent.url.empty() ? agent.url : agent.kind % 2 ? "OpenAI" : "Anthropic") + ". " + string(chord("Ctrl+Z")) + " undoes its changes to cells.";
+            string where = "Cells it reads are sent to " + (agent.api() && !agent.url.empty() ? agent.url : agent.kind % 2 ? "OpenAI" : "Anthropic") + ". " + (fingers ? string("Undo") : string(chord("Ctrl+Z"))) + " undoes its changes to cells.";
             auto l = wrap(where, w - p(36));
             for (size_t i = 0; i < l.size(); i++) text(ax + p(18), by - p(12) - int(l.size() - i) * lh, string_view(where).substr(l[i].first, l[i].second), t.muted);
         }
@@ -1704,7 +1967,7 @@ struct App {
         round(sx, sy, p(28), p(28), p(14), ready ? t.accent : t.edge, ready && over(sx, sy, p(28), p(28)) ? 220 : 255);
         if (agent.busy()) round(mx_ - p(4), my_ - p(4), p(9), p(9), p(2), t.bg);
         else for (auto [ox, oy] : {std::pair{0.f, d}, {-d, 0.f}, {d, 0.f}}) stroke(mx_ + ox, my_ + oy, mx_, my_ - d, 1.8f * scale, ready ? t.bg : t.muted);
-        if (hit(sx, sy, p(28), p(28))) { if (agent.busy()) agent.stop(); else sendChat(); }
+        if (tapped(sx, sy, p(28), p(28))) { if (agent.busy()) agent.stop(); else sendChat(); }
         for (int i = 0; i < n; i++) {
             auto [a, k] = rows[first + i];
             string_view s = string_view(chatLine.s).substr(a, k);
@@ -1773,7 +2036,9 @@ struct App {
         mkdir(agent.home.c_str(), 0755);
         if (writeFile(mark, {""})) check.start(fetch(latestUrl()));
     }
+    int hintX = 0, hintY = 0, hintW = 0, hintH = 0;
     void hints() {
+        hintH = 0;
         auto m = matches();
         const Fn *f = m.empty() ? enclosing() : nullptr;
         if ((m.empty() && !f) || line.s[0] != '=') return;
@@ -1781,23 +2046,26 @@ struct App {
         auto label = [](const Fn *g) { return string(g->name) + "(" + g->sig + ")"; };
         if (f) w = textW(label(f)); else for (auto *g : m) w = std::max(w, textW(label(g)));
         w += p(28);
-        int h = n * p(26) + p(12);
+        int lh = p(fingers ? 38 : 26), h = n * lh + p(12);
         ax = std::clamp(ax, 0, std::max(0, x.w - w));
         if (ay + h > footY()) ay = rowY(r) - h - p(2);
+        if (fingers) ay = std::max(ay, bar());
         popup(ax, ay, w, h);
+        if (fingers && !f) hintX = ax, hintY = ay, hintW = w, hintH = h;
         for (int i = 0; i < n; i++) {
             const Fn *g = f ? f : m[i];
-            int ty = ay + p(6) + i * p(26);
-            if (!f && i == std::max(0, pickItem)) round(ax + p(4), ty, w - p(8), p(26), p(6), t.hover);
-            int e = text(ax + p(14), midY(ty, p(26)), g->name, t.accent);
-            text(e, midY(ty, p(26)), string("(") + g->sig + ")", t.muted);
+            int ty = ay + p(6) + i * lh;
+            if (!f && i == std::max(0, pickItem)) round(ax + p(4), ty, w - p(8), lh, p(6), t.hover);
+            int e = text(ax + p(14), midY(ty, lh), g->name, t.accent);
+            text(e, midY(ty, lh), string("(") + g->sig + ")", t.muted);
         }
     }
     void drawPrompt() {
         const char *what = prompt == Open ? "Open file" : prompt == SaveAs ? B.sheets.size() > 1 ? "Save as (only .xlsx keeps every sheet)" : "Save as (.csv, .tsv or .xlsx)" : prompt == Find ? "Find in this sheet" : prompt == Goto ? "Go to cell" : prompt == RenameSheet ? "Rename sheet" : prompt == ApiKey ? "API key (kept in a private file on this computer)" : prompt == Model ? "Model (empty for the default)" : prompt == ChartTitle ? "Chart title" : prompt == ChartRange ? "Cells to draw, with their headers and labels" : prompt == Address ? "API address (empty for the default)" : "Show rows where this column contains (or >100, <=5, =text)";
-        int w = std::min(p(620), x.w - p(40)), ax = (x.w - w) / 2, ay = bar() + p(8), n = std::min<int>(list.size(), 12), from = std::clamp(pickItem - 11, 0, std::max(0, (int)list.size() - n));
+        int w = std::min(p(620), x.w - p(fingers ? 16 : 40)), ax = (x.w - w) / 2, ay = bar() + p(8), n = std::min<int>(list.size(), 12), from = std::clamp(pickItem - 11, 0, std::max(0, (int)list.size() - n));
         popup(ax, ay, w, p(64) + (n ? n * p(26) + p(6) : 0));
-        text(ax + p(18), midY(ay + p(7), p(24)), what, t.muted);
+        if (fingers && prompt == Filter) what = "Rows containing (or >100, <=5, =text)";
+        text(ax + p(18), midY(ay + p(7), p(24)), what, t.muted, 0, ax + w - p(8));
         Line shown = ask;
         if (prompt == ApiKey) shown.s.assign(ask.s.size(), '*');
         field(shown, ax + p(18), ay + p(28), w - p(36), p(30), true);
@@ -1820,7 +2088,7 @@ struct App {
             int k = textW(labels[i]) + p(24);
             if (i == cur) round(at, ay + p(3), k, p(26), p(6), t.accent);
             text(at + p(12), midY(ay, p(32)), labels[i], i == cur ? t.bg : over(at, ay, k, p(32)) ? t.text : t.muted);
-            if (hit(at, ay, k, p(32))) got = i;
+            if (tapped(at, ay, k, p(32))) got = i;
             at += k;
         }
         return got;
@@ -1829,10 +2097,11 @@ struct App {
         static const int waits[] = {0, 5, 30, 300};
         static const float sizes[] = {.9f, 1, 1.2f, 1.45f};
         dim();
-        int w = std::min(p(500), x.w), h = p(390), ax = (x.w - w) / 2, ay = std::max(0, (x.h - h) / 2), right = ax + w - p(24), i, cur = 0;
+        bool slim = x.w < p(440);
+        int step_ = !fingers ? p(46) : std::min(p(slim ? 68 : 46), (x.h - p(100)) / 5), h = fingers ? 5 * step_ + p(100) : p(390), w = std::min(p(500), x.w), ax = (x.w - w) / 2, ay = std::max(0, (x.h - h) / 2), right = ax + w - p(24), i, cur = 0;
         popup(ax, ay, w, h);
         text(ax + p(24), midY(ay + p(16), p(28)), "Settings", t.text, 0, 1 << 30, true);
-        auto row = [&](int n, const char *label) { int y = ay + p(60) + n * p(46); text(ax + p(24), midY(y, p(32)), label, t.text); return y; };
+        auto row = [&](int n, const char *label) { int y = ay + p(60) + n * step_; text(ax + p(24), midY(slim ? y - p(6) : y, p(slim ? 24 : 32)), label, t.text); return slim ? y + p(18) : y; };
         bool changed = false;
         auto set = [&](auto &v, auto to) { v = to; changed = true; };
         if ((i = choice(right, row(0, "Appearance"), {"Light", "Dark"}, isDark)) >= 0) { set(isDark, i == 1); t = isDark ? dark : light; }
@@ -1846,7 +2115,7 @@ struct App {
 #ifndef __EMSCRIPTEN__
         if ((i = choice(right, row(5, "Check for updates"), {"Daily", "Never"}, !updates)) >= 0) set(updates, i == 0);
 #endif
-        text(ax + p(24), ay + h - p(44), "Autosave writes to files that already have a name.", t.muted, 0, right);
+        text(ax + p(24), ay + h - p(44), fingers ? "Autosave needs a file with a name." : "Autosave writes to files that already have a name.", t.muted, 0, right);
         if (changed) { keep(); again = true; }
         if (clickX >= 0 && !hit(ax, ay, w, h)) { settings = false; again = true; }
     }
@@ -1854,10 +2123,11 @@ struct App {
     void drawQuestion() {
         dim();
         bool unsaved = asking == New || asking == Open || asking == Quit;
-        int w = std::min(p(420), x.w), h = p(150), ax = (x.w - w) / 2, ay = std::max(0, (x.h - h) / 2), at = ax + w - p(20);
+        int w = std::min(p(420), x.w - (fingers ? p(16) : 0)), h = p(150), ax = (x.w - w) / 2, ay = std::max(0, (x.h - h) / 2), at = ax + w - p(20);
         popup(ax, ay, w, h);
         text(ax + p(24), ay + p(22), question, t.text, 0, ax + w, true);
-        text(ax + p(24), ay + p(50), detail, t.muted, 0, ax + w - p(10));
+        auto rows = fingers ? wrap(detail, w - p(44)) : vector<std::pair<u32, u32>>{{0, detail.size()}};
+        for (size_t i = 0; i < rows.size(); i++) text(ax + p(24), ay + p(46) + (fingers ? i * p(18) : p(4)), string_view(detail).substr(rows[i].first, rows[i].second), t.muted, 0, ax + w - p(10));
         const char *yes = unsaved ? "Save" : asking == DeleteSheet ? "Delete" : asking == Recover ? "Recover" : "Replace", *labels[] = {yes, unsaved ? "Don't save" : nullptr, "Cancel"};
         for (int i = 0; i < 3; i++) {
             if (!labels[i]) continue;
@@ -1865,7 +2135,7 @@ struct App {
             at -= k;
             round(at, y, k, p(32), p(8), i ? over(at, y, k, p(32)) ? t.edge : t.hover : t.accent, i ? 255 : over(at, y, k, p(32)) ? 220 : 255);
             text(at + p(14), midY(y, p(32)), labels[i], i ? t.text : t.bg);
-            if (hit(at, y, k, p(32))) { answer(i); again = true; return; }
+            if (tapped(at, y, k, p(32))) { answer(i); again = true; return; }
             at -= p(8);
         }
     }
@@ -1879,6 +2149,14 @@ struct App {
             {"Ctrl+Q", "Quit"}
 #endif
         };
+        static const char *taps[][2] = {{"Tap twice", "Edit the cell"}, {"Round button, or hold", "Actions for what you selected"}, {"Drag the dots", "Extend the selection"}, {"Two fingers", "Zoom the sheet"}, {"Tap a letter", "Select the column, then drag its edge"}, {"= in a cell", "Start a formula, then tap cells"}};
+        if (fingers) {
+            int w = std::min(p(420), x.w - p(16)), h = std::size(taps) * p(46) + p(56), ax = (x.w - w) / 2, ay = std::max(0, (x.h - h) / 2);
+            popup(ax, ay, w, h);
+            text(ax + p(20), ay + p(16), "Gestures", t.accent, 0, 1 << 30, true);
+            for (int i = 0; i < (int)std::size(taps); i++) text(ax + p(20), ay + p(46) + i * p(46), taps[i][0], t.text), text(ax + p(20), ay + p(65) + i * p(46), taps[i][1], t.muted, 0, ax + w - p(8));
+            return;
+        }
         int w = p(520), n = std::size(rows), h = n * p(26) + p(50), ax = std::max(0, (x.w - w) / 2), ay = std::max(0, (x.h - h) / 2);
         popup(ax, ay, w, h);
         text(ax + p(20), ay + p(14), "Keyboard shortcuts", t.accent, 0, 1 << 30, true);
@@ -1896,6 +2174,7 @@ struct App {
         if (settings) { if (k == 0xff1b || k == 0xff0d || (ctrl && k == ',')) settings = false; else if (ctrl && k == 't') act(ToggleTheme); return; }
         if (help) { help = false; return; }
         if (palette) { palette = None; return; }
+        if (smart) { smart = false; return; }
         u32 low = ctrl && k >= 'A' && k <= 'Z' ? k + 32 : k;
         if (!menu.empty()) {
             int n = menu.size();
@@ -2018,13 +2297,14 @@ struct App {
     bool onHandle(int ax, int ay) const { return !editing && c1() >= left && abs(ax - colX(c1()) - colW(c1())) <= p(5) && abs(ay - rowY(r1()) - rowH()) <= p(5) && (r1() < frozen() || r1() >= top + frozen()); }
     int onEdge(int ax, int ay) const {
         if (ay < gridY() || ay >= gridY() + headH()) return -1;
-        for (int k = left, e = headW(); k < MaxCols && e < x.w; k++) if (abs((e += colW(k)) - ax) <= p(4)) return k;
+        if (fingers) return r1() >= rowMax() && c1() < MaxCols - 1 && c1() >= left && abs(colX(c1()) + colW(c1()) - ax) <= u(18) ? c1() : -1;
+        for (int k = left, e = headW() - ox; k < MaxCols && e < x.w; k++) if (abs((e += colW(k)) - ax) <= p(4)) return k;
         return -1;
     }
     bool inGrid(int ay) const { return ay >= gridY() && ay < footY(); }
     void scrollChat(int d) { chatScroll = std::clamp(chatScroll + d, 0, std::max(0, chatScroll + std::max(0, chatTop))); }
     void press(int b, bool shift, bool ctrl) {
-        bool inChat = chat && mx >= wide() && my >= bar() && menu.empty() && !prompt && !help && !settings && !asking && !palette;
+        bool inChat = chat && mx >= x.w - side() && my >= bar() && menu.empty() && !prompt && !help && !settings && !asking && !palette;
         if (inChat && (b == 4 || b == 5)) { scrollChat((b == 4 ? p(20) : -p(20)) * x.lines); return; }
         if (inChat && b != 1) return;
         if (b >= 4 && b <= 7) {
@@ -2039,15 +2319,28 @@ struct App {
             return;
         }
         if (b != 1 && b != 3) return;
-        clicks = b == 1 && now - lastClick < 350 && abs(mx - clickX0) < 5 && abs(my - clickY0) < 5 ? clicks + 1 : 1;
+        int near = fingers ? u(24) : 5;
+        clicks = b == 1 && now - lastClick < 350 && abs(mx - clickX0) < near && abs(my - clickY0) < near ? clicks + 1 : 1;
         lastClick = now;
         clickX0 = mx, clickY0 = my;
-        if (inChat) { commit(); typing = true; clickX = mx; clickY = my; return; }
+        if (fingers) {
+            status.clear();
+            if (b == 3 && (editing || prompt || typing) && menu.empty() && !asking) {
+                menu = {{"Paste", "", Paste}, {"Select all", "", SelectAll}, {"Copy", "", Copy}, {"Cut", "", Cut}};
+                menuX = mx, menuY = my, menuPick = -1;
+                return;
+            }
+            if (b == 1 && editing && hintH && menu.empty() && over(hintX, hintY, hintW, hintH)) { complete(matches()[std::clamp((my - hintY - p(6)) / p(38), 0, int(matches().size()) - 1)]); return; }
+        }
+        if (inChat) { commit(); typing = !fingers || (my >= chatIn && my < x.h - p(52)); clickX = mx; clickY = my; return; }
         if (inGrid(my) && menu.empty()) typing = false;
-        bool pop = !menu.empty() || prompt || help || settings || asking || palette;
+        bool pop = !menu.empty() || prompt || help || settings || asking || palette || smart;
+        if (pop && fingers) lastClick = now - 1000;
+        if (!pop && b == 1 && fab() && over(fabX() - u(4), fabY() - u(4), u(58), u(58))) { lastClick = now - 1000; openDeck(); return; }
         if (pop || !inGrid(my)) { if (b == 1 || pop) { clickX = mx; clickY = my; } if (b == 3) { menu.clear(); altX = mx; altY = my; } return; }
         int hw = headW(), y0 = gridY() + headH(), sx, sy, sl;
-        if (b == 1) {
+        if (fingers && b == 1 && clicks > 1 && !editing && held < 0 && my >= y0 && mx >= hw) { startEdit(); return; }
+        if (b == 1 && !fingers) {
             thumb(true, sx, sy, sl);
             if (mx >= sx - p(4) && my > y0) { grab = my >= sy && my < sy + sl ? my - sy : sl / 2; drag = ScrollV; motion(); return; }
             thumb(false, sx, sy, sl);
@@ -2058,6 +2351,7 @@ struct App {
                 return;
             }
         }
+        if (int e = fingers && b == 1 && clicks > 1 ? onEdge(mx, my) : -1; e >= 0) { fit(B.sheets[B.cur], e); return; }
         if (!editing && pickChart(b)) return;
         held = -1;
         int v = hitRow(my), k = hitCol(mx);
@@ -2066,7 +2360,7 @@ struct App {
             if (canPick()) { pickRef(v, k, shift && picking); drag = Picking; return; }
         }
         commit();
-        if (b == 1 && onHandle(mx, my)) { drag = Filling; fr = r1(), fc = c1(); return; }
+        if (b == 1 && !fingers && onHandle(mx, my)) { drag = Filling; fr = r1(), fc = c1(); return; }
         if (b == 3 && v >= r0() && v <= r1() && k >= c0() && k <= c1() && my >= y0 && mx >= hw) {}
         else if (my < y0 && mx < hw) { act(SelectAll); return; }
         else if (my < y0) { if (b == 3 && k >= c0() && k <= c1() && r1() >= rowMax()) {} else { if (!shift) c = k; c2 = k; r = 0; r2 = rowMax(); } drag = SelCols; }
@@ -2078,13 +2372,18 @@ struct App {
         }
         if (b == 3) {
             drag = Idle;
-            if (my < y0) menu = {{"Sort A to Z", "", SortUp}, {"Sort Z to A", "", SortDown}, {filtered ? "Clear filter" : "Filter", "Ctrl+Shift+L", filtered ? Unfilter : Filter}, {"-Insert left", "", ColLeft}, {"Insert right", "", ColRight}, {"Delete", "", ColDelete}};
-            else if (mx < hw) menu = {{"Insert above", "", RowAbove}, {"Insert below", "", RowBelow}, {"Delete", "", RowDelete}};
-            else menu = {{"Cut", "Ctrl+X", Cut}, {"Copy", "Ctrl+C", Copy}, {"Paste", "Ctrl+V", Paste}, {"-Fill color", "", FillColor}, {"Text color", "", TextColor}, {"Style", "", StyleMenu}, {"Borders", "", BorderMenu}, {"Number format", "", FormatMenu}, {"-Clear", "Del", Clear}};
-            if (my >= y0 && mx >= hw && !one()) menu.insert(menu.end() - 1, {{"-Merge cells", "", MergeCells}, {"Insert chart", "", AddChart}});
-            else if (my >= y0 && mx >= hw && r0() + c0() != r1() + c1()) menu.insert(menu.end() - 1, {"-Split cells", "", SplitCells});
-            menuX = mx, menuY = my, menuPick = -1;
+            if (fingers) { openDeck(); return; }
+            choices(my < y0, my >= y0 && mx < hw);
+            menuX = mx, menuY = my;
         }
+    }
+    void choices(bool cols, bool rows) {
+        if (cols) menu = {{"Sort A to Z", "", SortUp}, {"Sort Z to A", "", SortDown}, {filtered ? "Clear filter" : "Filter", "Ctrl+Shift+L", filtered ? Unfilter : Filter}, {"-Insert left", "", ColLeft}, {"Insert right", "", ColRight}, {"Delete", "", ColDelete}};
+        else if (rows) menu = {{"Insert above", "", RowAbove}, {"Insert below", "", RowBelow}, {"Delete", "", RowDelete}};
+        else menu = {{"Cut", "Ctrl+X", Cut}, {"Copy", "Ctrl+C", Copy}, {"Paste", "Ctrl+V", Paste}, {"-Fill color", "", FillColor}, {"Text color", "", TextColor}, {"Style", "", StyleMenu}, {"Borders", "", BorderMenu}, {"Number format", "", FormatMenu}, {"-Clear", "Del", Clear}};
+        if (!cols && !rows && !one()) menu.insert(menu.end() - 1, {{"-Merge cells", "", MergeCells}, {"Insert chart", "", AddChart}});
+        else if (!cols && !rows && r0() + c0() != r1() + c1()) menu.insert(menu.end() - 1, {"-Split cells", "", SplitCells});
+        menuPick = -1;
     }
     int clickX0 = 0, clickY0 = 0, tap = 0, tapX = 0, tapY = 0;
     u32 tapAt = 0;
@@ -2094,15 +2393,15 @@ struct App {
         case Sizing: {
             auto &w = B.sheets[B.cur].width;
             if (dragCol >= (int)w.size()) w.resize(dragCol + 1);
-            w[dragCol] = std::clamp(int((dragW + mx - dragX) / scale), 20, 2000);
+            w[dragCol] = std::clamp(int((dragW + mx - dragX) / gs), 20, 2000);
             return true;
         }
-        case ScrollV: thumb(true, sx, sy, sl); top = std::clamp<double>(double(my - grab - y0) / std::max(1, footY() - y0 - p(12) - sl) * (spanRows() - rowsShown()), 0, std::max(0, spanRows() - rowsShown())); return true;
+        case ScrollV: thumb(true, sx, sy, sl); top = std::clamp<double>(double(my - grab - y0) / std::max(1, footY() - y0 - p(12) - sl) * (spanRows() - rowsShown()), 0, std::max(0, spanRows() - rowsShown())); oy = 0; return true;
         case ScrollH: thumb(false, sx, sy, sl); left = std::clamp(int(double(mx - grab - headW()) / std::max(1, x.w - headW() - p(12) - sl) * (spanCols() - 10)), 0, spanCols() - 10); return true;
         case Moving: case Stretching:
             if (Chart *h = chosen_()) {
                 if (drag == Moving) place(*h, mx - dragX, my - dragW);
-                else { auto [ax, ay] = corner(*h); h->w = std::clamp(int((mx - ax + dragX) / scale), 160, 4000), h->h = std::clamp(int((my - ay + dragW) / scale), 120, 4000); }
+                else { auto [ax, ay] = corner(*h); h->w = std::clamp(int((mx - ax + dragX) / gs), 160, 4000), h->h = std::clamp(int((my - ay + dragW) / gs), 120, 4000); }
             }
             return true;
         case Selecting:
@@ -2139,23 +2438,38 @@ struct App {
     }
     void handle(Event &e) {
         int type = e.b[0] & 127, px = mx, py = my;
-        if (type >= 2 && type <= 6) { now = e.at<u32>(4); mx = e.at<i16>(24); my = e.at<i16>(26); }
+        if (type >= 2 && type <= 6) { now = e.at<u32>(4); if (type > 2 || !fingers) mx = e.at<i16>(24), my = e.at<i16>(26); }
         u16 state = e.at<u16>(28);
+        if (type == 6 && e.b[1] && drag == Idle) { mx = px, my = py; return; }
+        if (type == 4 && fingers && my < footY()) keys = false;
+        if (type == 4) fromDeck = false;
         bool echo = now - tapAt < 50 && abs(mx - tapX) + abs(my - tapY) < 5;
         if (echo && ((type == 4 && e.b[1] == tap) || (type == 2 && !menu.empty()))) return;
         if ((type == 4 || type == 5) && (e.b[1] == 1 || e.b[1] == 3)) tap = e.b[1], tapAt = now, tapX = mx, tapY = my;
-        if (type == 2) key(x.sym(e.b[1], state), state & 4, state & 1, state & 8);
+        if (type == 2) {
+            bool was = editing;
+            u32 k = x.sym(e.b[1], state);
+            key(k, state & 4, state & 1, state & 8);
+            keys = keys ? k != 0xff1b : was && !editing && (k == 0xff0d || k == 0xff09);
+        }
         else if (type == 4) press(e.b[1], state & 1, state & 4);
         else if (type == 5) { if (e.b[1] == 1) { if (mx != px || my != py) motion(); release(); } }
         else if (type == 6) motion();
         else if (type == 12) x.shown.clear();
-        else if (type == 22) { x.w = std::max<int>(1, e.at<u16>(20)); x.h = std::max<int>(1, e.at<u16>(22)); }
+        else if (type == 22) { x.w = std::max<int>(1, e.at<u16>(20)); x.h = std::max<int>(1, e.at<u16>(22)); if (fingers && (editing || keys)) reveal(r, c); }
         else if (type == 29) { owner = false; clip.clear(); }
         else if (type == 30) x.offer(e, clipText);
-        else if (type == 31 || type == 28) { if (auto s = x.receive(e)) s->empty() ? say("Nothing to paste") : pasted(std::move(*s)); }
+        else if (type == 31 || type == 28) { if (auto s = x.receive(e)) fingers && owner && !clip.empty() && !editing && !prompt && !typing ? paste(vector(clip), true) : s->empty() ? say("Nothing to paste") : pasted(std::move(*s)); }
         else if (type == 33 && x.closing(e)) act(Quit);
         else if (type == 34) x.loadKeys();
 #ifdef __EMSCRIPTEN__
+        else if (type == 120) pan(e.at<i16>(24), e.at<i16>(26));
+        else if (type == 121) {
+            mx = e.at<i16>(24), my = e.at<i16>(26);
+            if (!e.b[1]) { hold(); web.held = grabbed; }
+            else { if (drag != Idle) release(); if (!inGrid(my) || !menu.empty() || chat || palette || smart) mx = my = -1; }
+        }
+        else if (type == 122) { mx = e.at<i16>(24), my = e.at<i16>(26); if (u32 f = e.at<u32>(8)) pinch(f / 65536.f); else keep(); }
         else if (type == 126) { if (e.b[1]) act(Open); else openFile(x.file()); }
         else if (type == 125) say("Cannot open that file");
         else if (type == 123 && !asking) { known = x.recent(); if (!known.empty()) confirm(Recover, "Recover your unsaved changes?", (known[0].name + " was open when Rulo closed.").c_str()); }
@@ -2189,6 +2503,7 @@ struct App {
 #ifdef __EMSCRIPTEN__
         updates = false;
         agent.kind = std::max<int>(agent.kind, Agent::Anthropic);
+        fingers = x.touch();
 #endif
         agent.home = config().substr(0, config().rfind('/'));
         agent.run = [this](const string &n, const Json &a, bool &ok) { return onTool(n, a, ok); };

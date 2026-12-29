@@ -7,6 +7,8 @@ struct Display {
     bool dead = false;
     std::array<int, 4> also{-1, -1, -1, -1};
     vector<u32> shown, out;
+    int taken = 0;
+    bool typing = false;
     Event last{};
     Web::File got{};
 
@@ -16,7 +18,7 @@ struct Display {
         MAIN_THREAD_EM_ASM({ Rulo.tools(UTF8ToString($0)) }, ("[" + all.list() + "]").c_str());
         return true;
     }
-    float dpi() const { return MAIN_THREAD_EM_ASM_DOUBLE({ return devicePixelRatio }); }
+    float dpi() const { return MAIN_THREAD_EM_ASM_DOUBLE({ return devicePixelRatio * Rulo.grow }); }
     void create(const string &title, u32) {
         int size = MAIN_THREAD_EM_ASM_INT({ return Rulo.size() });
         w = size >> 16, h = size & 65535;
@@ -30,6 +32,7 @@ struct Display {
         else if (!web.knock.wait_for(g, std::chrono::milliseconds(timeout), ready)) return false;
         memcpy(last.b, web.events.front().b, 32);
         web.events.pop_front();
+        taken++;
         e = last;
         lines = e.b[2];
         return true;
@@ -64,6 +67,11 @@ struct Display {
     void recall(const string &id) { MAIN_THREAD_EM_ASM({ Rulo.recall(UTF8ToString($0)) }, id.c_str()); }
     bool bound() { return MAIN_THREAD_EM_ASM_INT({ return Rulo.bound() }); }
     void pick() { MAIN_THREAD_EM_ASM({ Rulo.pick() }); }
+    bool touch() { return MAIN_THREAD_EM_ASM_INT({ return Rulo.touch }); }
+    void board(bool on) {
+        if (std::exchange(typing, on) != on) MAIN_THREAD_EM_ASM({ Rulo.board($0) }, on);
+        web.drawn = taken;
+    }
     void setTitle(const string &t) { MAIN_THREAD_EM_ASM({ Rulo.title(UTF8ToString($0)) }, t.c_str()); }
     void point(int c) {
         if (c == cursor) return;
@@ -101,6 +109,8 @@ struct Display {
 
 extern "C" {
 EMSCRIPTEN_KEEPALIVE void web_event(int type, int detail, int x, int y, int state, int key, int count) { web.push(type, detail, x, y, state, key, count); }
+EMSCRIPTEN_KEEPALIVE int web_idle() { emscripten_main_thread_process_queued_calls(); return web.drawn == web.sent; }
+EMSCRIPTEN_KEEPALIVE int web_held() { return web.held; }
 EMSCRIPTEN_KEEPALIVE void web_text(char *s) { { std::lock_guard g(web.lock); web.pasted = s; } free(s); }
 EMSCRIPTEN_KEEPALIVE void web_file(char *name, char *data, size_t n, int id, int flags, char *as) { { std::lock_guard g(web.lock); web.files.push_back({name, data, n, id, flags, as}); } free(name), free(as); web.push(126, flags & 1); }
 EMSCRIPTEN_KEEPALIVE void web_recent(char *s, int offer) {

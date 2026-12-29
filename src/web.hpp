@@ -26,13 +26,15 @@ struct Web {
     std::deque<Call> calls;
     std::map<int, string> replies;
     string pasted;
+    int sent = 0;
+    std::atomic<int> drawn = 0, held = 0;
     void push(u8 type, u8 detail = 0, int x = 0, int y = 0, u16 state = 0, u32 key = 0, u8 count = 3) {
         Raw e{{type, detail, count}};
         u32 now = u32(u64(emscripten_get_now()));
         int16_t at[] = {int16_t(x), int16_t(y)};
         u16 size[] = {u16(x), u16(y)};
         memcpy(e.b + 4, &now, 4), memcpy(e.b + 8, &key, 4), memcpy(e.b + 20, size, 4), memcpy(e.b + 24, at, 4), memcpy(e.b + 28, &state, 2);
-        { std::lock_guard g(lock); events.push_back(e); }
+        { std::lock_guard g(lock); events.push_back(e); sent++; }
         knock.notify_one();
     }
 };

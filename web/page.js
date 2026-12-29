@@ -1,13 +1,14 @@
 const canvas = document.querySelector("canvas"), pen = canvas.getContext("2d", { alpha: false }), box = document.querySelector("textarea"), wait = document.getElementById("wait")
+const touch = matchMedia("(hover: none) and (pointer: coarse)").matches, view = visualViewport, blank = "\n".repeat(8)
 const mac = /Mac|iPhone|iPad/.test(navigator.platform), coming = new Map, requests = new Map, calls = new Map
 const mods = e => +e.shiftKey | (mac ? e.metaKey : e.ctrlKey) << 2 | e.altKey << 3
 const types = [{ description: "Spreadsheets", accept: { "text/csv": [".csv", ".tsv", ".tab", ".txt"], "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"], "application/vnd.oasis.opendocument.spreadsheet": [".ods"] } }]
-let live = false, dirty = false, copied = "", mouse = [0, 0], size = [0, 0], nextCall = 0, book = {}, made, me = crypto.randomUUID(), drafted = false, list = [], chain = Promise.resolve()
+let wanted = false, typed = blank, live = false, dirty = false, copied = "", mouse = [0, 0], size = [0, 0], nextCall = 0, book = {}, made, me = crypto.randomUUID(), drafted = false, list = [], chain = Promise.resolve()
 
 const heap = () => new Uint8Array(wasmMemory.buffer)
 const text = s => stringToNewUTF8(s)
 const send = (type, detail = 0, x = mouse[0], y = mouse[1], state = 0, key = 0, count = 3) => live && Module._web_event(type, detail, x, y, state, key, count)
-const measure = () => { size = [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio)] }
+const measure = () => { size = [Math.round(canvas.clientWidth * devicePixelRatio), Math.round(canvas.clientHeight * devicePixelRatio)] }
 const db = new Promise((done, fail) => {
   const open = indexedDB.open("rulo", 1)
   open.onupgradeneeded = () => open.result.createObjectStore("books", { keyPath: "id" })
@@ -85,8 +86,18 @@ const take = s => {
   Module._web_text(text(s))
 }
 
+const clean = () => { if (touch) box.value = typed = blank }
+const memory = () => {
+  for (let maximum = 65536; ; maximum /= 2) try { return new WebAssembly.Memory({ initial: 2048, maximum, shared: true }) } catch (e) { if (maximum <= 4096) throw e }
+}
+
 var Rulo = {
-  mac,
+  mac, touch, grow: touch ? Math.min(1.15, Math.min(screen.width, screen.height) / 340) : 1,
+  board(on) {
+    wanted = !!on
+    clean()
+    wanted ? box.focus() : box.blur()
+  },
   tools(json) {
     const list = JSON.parse(json), context = document.modelContext ?? navigator.modelContext
     const call = (name, args = {}) => new Promise((done, fail) => {
@@ -107,7 +118,7 @@ var Rulo = {
     measure()
     live = true
     wait.remove()
-    box.focus()
+    if (!touch) box.focus()
     hold(me)
     later(() => refresh(true))
     return size[0] << 16 | size[1]
@@ -190,13 +201,14 @@ var Rulo = {
   },
   abort(id) { requests.get(id)?.abort(); requests.delete(id) }
 }
-var Module = { print: s => console.log(s), printErr: s => console.warn(s), onAbort: () => { document.body.append(wait); wait.textContent = "Rulo stopped. Reload the page." } }
+var Module = { wasmMemory: crossOriginIsolated ? memory() : undefined, print: s => console.log(s), printErr: s => console.warn(s), onAbort: () => { document.body.append(wait); wait.textContent = "Rulo stopped. Reload the page." } }
 if (!crossOriginIsolated) wait.textContent = "Rulo needs a newer browser."
 
 const special = { Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b, Home: 0xff50, ArrowLeft: 0xff51, ArrowUp: 0xff52, ArrowRight: 0xff53, ArrowDown: 0xff54, PageUp: 0xff55, PageDown: 0xff56, End: 0xff57, Delete: 0xffff, F1: 0xffbe, F2: 0xffbf, F3: 0xffc0 }
 const ours = new Set([..."abcdfgijosuvxyz,=+-0"])
 addEventListener("keydown", e => {
-  if (e.isComposing) return
+  if (e.isComposing || touch && e.key === "Backspace" && document.activeElement === box) return
+  if (touch && live && e.key.length === 1) box.focus()
   const state = mods(e), ctrl = state & 4, alt = state & 8, shift = state & 1
   const press = (key, s = state) => { e.preventDefault(); send(2, 0, ...mouse, s, key) }
   const letter = e.code.startsWith("Key") ? e.code[3].toLowerCase() : ""
@@ -212,30 +224,138 @@ addEventListener("keydown", e => {
   press(key.charCodeAt())
 })
 box.addEventListener("input", e => {
+  if (touch) {
+    const now = [...box.value], was = [...typed]
+    let same = 0
+    while (same < was.length && was[same] === now[same]) same++
+    for (let i = same; i < was.length; i++) send(2, 0, ...mouse, 0, special.Backspace)
+    for (const c of now.slice(same)) { const u = c.codePointAt(); send(2, 0, ...mouse, 0, c === "\n" ? special.Enter : u < 256 ? u : 0x1000000 | u) }
+    typed = box.value
+    if (!typed.startsWith("\n") || now.indexOf("\n", same) >= same && now.length > same) clean()
+    return
+  }
   if (e.isComposing) return
   for (const c of box.value) { const u = c.codePointAt(); send(2, 0, ...mouse, 0, u < 256 ? u : 0x1000000 | u) }
   box.value = ""
 })
-box.addEventListener("compositionend", () => box.dispatchEvent(new InputEvent("input")))
+box.addEventListener("compositionend", () => touch || box.dispatchEvent(new InputEvent("input")))
 box.addEventListener("paste", e => {
   e.preventDefault()
   const s = e.clipboardData.getData("text/plain")
   if (s && live) take(s), send(2, 0, ...mouse, 4, 118)
 })
-addEventListener("focus", () => { box.focus(); if (live) later(() => refresh()) })
-box.addEventListener("blur", () => setTimeout(() => document.hasFocus() && box.focus()))
+addEventListener("focus", () => { if (!touch) box.focus(); if (live) later(() => refresh()) })
+box.addEventListener("blur", () => touch || setTimeout(() => document.hasFocus() && box.focus()))
 
 const spot = e => mouse = [Math.floor(e.clientX * devicePixelRatio), Math.floor(e.clientY * devicePixelRatio)]
 canvas.addEventListener("pointerdown", e => {
+  if (e.pointerType === "touch") return
   e.preventDefault()
   box.focus()
   if (e.button === 1) return
   canvas.setPointerCapture(e.pointerId)
   send(4, e.button + 1, ...spot(e), mods(e))
 })
-canvas.addEventListener("pointerup", e => e.button !== 1 && send(5, e.button + 1, ...spot(e), mods(e)))
-canvas.addEventListener("pointermove", e => send(6, 0, ...spot(e), mods(e)))
+canvas.addEventListener("pointerup", e => e.pointerType !== "touch" && e.button !== 1 && send(5, e.button + 1, ...spot(e), mods(e)))
+canvas.addEventListener("pointermove", e => e.pointerType !== "touch" && send(6, 0, ...spot(e), mods(e)))
 canvas.addEventListener("contextmenu", e => e.preventDefault())
+
+let finger, glide = 0, pace = 0, timer
+const middle = t => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2, Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY)]
+const roll = (dx, dy, rest) => {
+  const n = [dx, dy].map((d, i) => { rest[i] += d * devicePixelRatio; const whole = Math.trunc(rest[i]); rest[i] -= whole; return whole })
+  if (n[0] || n[1]) send(120, 0, ...n)
+}
+const settle = () => {
+  for (const end = performance.now() + 80; live && !Module._web_idle() && performance.now() < end;);
+  clean()
+}
+canvas.addEventListener("mousedown", e => e.preventDefault())
+canvas.addEventListener("click", () => { if (touch && wanted && view.height > innerHeight - 100) box.blur(), box.focus() })
+canvas.addEventListener("touchstart", e => {
+  const t = e.touches, caught = glide && pace > .15
+  cancelAnimationFrame(glide)
+  clearTimeout(timer)
+  glide = 0
+  if (t.length > 1) {
+    if (finger?.mode === "drag") send(121, 1)
+    finger = { mode: t.length === 2 ? "pinch" : "done", at: middle(t), rest: [0, 0] }
+    return
+  }
+  const f = finger = { mode: "", from: [t[0].clientX, t[0].clientY], at: [t[0].clientX, t[0].clientY], rest: [0, 0], trail: [], caught }
+  timer = setTimeout(() => {
+    if (f !== finger || f.mode) return
+    f.mode = "held"
+    navigator.vibrate?.(10)
+    send(4, 3, ...spot(t[0]))
+  }, 450)
+}, { passive: false })
+canvas.addEventListener("touchmove", e => {
+  e.preventDefault()
+  const f = finger, t = e.touches
+  if (f?.mode === "pinch" && t.length === 2) {
+    const now = middle(t)
+    send(122, 0, ...spot({ clientX: now[0], clientY: now[1] }), 0, Math.max(1, Math.round(now[2] / Math.max(1, f.at[2]) * 65536)))
+    roll(f.at[0] - now[0], f.at[1] - now[1], f.rest)
+    f.at = now
+    return
+  }
+  if (!f || f.mode && f.mode !== "drag") return
+  const { clientX: x, clientY: y } = t[0], dx = f.at[0] - x, dy = f.at[1] - y
+  if (!f.mode) {
+    if (Math.hypot(dx, dy) < 8) return
+    clearTimeout(timer)
+    f.mode = "drag"
+    f.lock = Math.abs(dx) > 2 * Math.abs(dy) ? [1, 0] : Math.abs(dy) > 2 * Math.abs(dx) ? [0, 1] : [1, 1]
+    send(121, 0, ...spot({ clientX: f.from[0], clientY: f.from[1] }))
+  }
+  f.at = [x, y]
+  f.trail.push([e.timeStamp, x, y])
+  send(6, 1, ...spot(t[0]))
+  roll(dx * f.lock[0], dy * f.lock[1], f.rest)
+}, { passive: false })
+const lift = e => {
+  const f = finger
+  if (f?.mode) e.preventDefault()
+  clearTimeout(timer)
+  if (!f || f.mode === "pinch" || e.touches.length) {
+    if (f?.mode === "pinch") send(122)
+    finger = e.touches.length ? { mode: "done" } : null
+    return
+  }
+  finger = null
+  if (e.type === "touchcancel" && f.mode !== "drag") return
+  if (!f.mode) {
+    if (f.caught) return
+    if (!touch) box.focus()
+    send(4, 1, ...spot({ clientX: f.from[0], clientY: f.from[1] }))
+    send(5, 1)
+  }
+  send(121, 1)
+  if (f.mode !== "drag") return settle()
+  const recent = f.trail.filter(p => e.timeStamp - p[0] < 100), a = recent[0], b = recent.at(-1)
+  if (Module._web_held() || recent.length < 2 || b[0] - a[0] < 5) return
+  const speed = [1, 2].map(i => (a[i] - b[i]) / (b[0] - a[0]) * f.lock[i - 1])
+  if (Math.hypot(...speed) < .15) return
+  let last = performance.now()
+  const step = now => {
+    const past = Math.max(0, now - last)
+    last = now
+    roll(speed[0] * past, speed[1] * past, f.rest)
+    for (const i of [0, 1]) speed[i] *= Math.exp(-past / 325)
+    pace = Math.hypot(...speed)
+    glide = pace > .02 ? requestAnimationFrame(step) : 0
+  }
+  glide = requestAnimationFrame(step)
+}
+canvas.addEventListener("touchend", lift, { passive: false })
+canvas.addEventListener("touchcancel", lift, { passive: false })
+if (touch) {
+  const place = () => { canvas.style.height = view.height + "px"; canvas.style.top = view.offsetTop + "px" }
+  view.addEventListener("resize", place)
+  view.addEventListener("scroll", place)
+  place()
+}
 const rolled = [0, 0]
 canvas.addEventListener("wheel", e => {
   e.preventDefault()
