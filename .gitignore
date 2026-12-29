@@ -4,3 +4,6 @@
 /rulo.exe
 /Rulo.app/
 /dist/
+/.wrangler/
+/web/rulo.js
+/web/rulo.wasm

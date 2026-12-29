@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+import functools, http.server, os, sys
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        for k, v in {"Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cache-Control": "no-cache"}.items():
+            self.send_header(k, v)
+        super().end_headers()
+    def log_message(self, *a): pass
+
+port = int(sys.argv[1]) if len(sys.argv) > 1 else 8100
+print(f"Rulo: http://localhost:{port}")
+http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Handler, directory=os.path.join(os.path.dirname(os.path.abspath(__file__)), "web"))).serve_forever()

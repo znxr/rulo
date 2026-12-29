@@ -4,6 +4,8 @@
 #include "win32.hpp"
 #elif defined __APPLE__
 #include "cocoa.hpp"
+#elif defined __EMSCRIPTEN__
+#include "canvas.hpp"
 #else
 #include "x11.hpp"
 #endif
@@ -18,7 +20,8 @@ enum Act {
     AsGeneral, AsNumber, AsMoney, AsPercent, AsDate, AsDateTime, MoreDec, LessDec, SortUp, SortDown, Filter, Unfilter, Freeze, Find, FindNext, Goto,
     RowAbove, RowBelow, RowDelete, ColLeft, ColRight, ColDelete, FillDown, AddSheet, RenameSheet, DeleteSheet, ToggleTheme, Settings, Help, ItalicText, UnderlineText, StrikeText, FillColor, TextColor, SelectAll, ZoomIn, ZoomOut, ZoomReset,
     MainMenu, FormatMenu, StyleMenu, Assistant, AgentMenu, UseClaude, UseCodex, UseAnthropic, UseOpenAI, ApiKey, ModelMenu, PickModel, EffortMenu, PickEffort, WebSearch, Model, Address, NewChat, Update,
-    BorderMenu, BorderAll, BorderOut, BorderTop, BorderBottom, BorderNone, MergeCells, SplitCells, AddChart, ChartColumn, ChartBar, ChartLine, ChartPie, ChartStack, ChartTitle, ChartRange, ChartDelete
+    BorderMenu, BorderAll, BorderOut, BorderTop, BorderBottom, BorderNone, MergeCells, SplitCells, AddChart, ChartColumn, ChartBar, ChartLine, ChartPie, ChartStack, ChartTitle, ChartRange, ChartDelete,
+    Recent, PickRecent, Recover
 };
 struct Item { const char *label, *hint; Act act; };
 
@@ -341,7 +344,13 @@ struct App {
         Act a = asking;
         bool unsaved = a == New || a == Open || a == Quit;
         asking = None;
-        if (i == 2) { after = None; return; }
+        if (i == 2) {
+            after = None;
+#ifdef __EMSCRIPTEN__
+            x.forget();
+#endif
+            return;
+        }
         if (unsaved && !i) { after = a; act(Save); return; }
         armed = a;
         if (a == SaveAs) accept();
@@ -366,9 +375,31 @@ struct App {
         i64 left = dirtyAt + autosave * i64(1000) - clockMs();
         if (left > 0) return left;
         if (editing || asking) return 500;
+#ifdef __EMSCRIPTEN__
+        if (!x.bound()) return -1;
+#endif
         if (stamp(B.path) != disk) { say("Autosave paused: the file was changed by another program"); return -1; }
         return background() ? 30 : 500;
     }
+#ifdef __EMSCRIPTEN__
+    vector<Web::Known> known;
+    u64 kept = 0;
+    i64 draftAt = 0, pace = 2000;
+    int draft() {
+        if (!B.dirty) kept = 0;
+        if (!B.dirty || csv.buf || B.clock == kept) { draftAt = 0; return -1; }
+        i64 now = clockMs();
+        if (!draftAt) draftAt = now + pace;
+        if (draftAt > now) return draftAt - now;
+        if (u32(u64(emscripten_get_now())) - this->now < 800) return 800;
+        string to = B.lossy ? "/drafts/lossy" : "/drafts/draft";
+        bool plain = !B.path.empty() && !isXlsx(B.path) && !isOds(B.path) && B.sheets.size() == 1 && bare();
+        if (plain || !save(to + ".xlsx")) save(to + ".csv");
+        kept = B.clock, draftAt = 0;
+        pace = std::max<i64>(2000, (clockMs() - now) * 30);
+        return -1;
+    }
+#endif
     bool background() {
         childAt = B.undo.size();
         return (child = aside([] { return save(B.path); }));
@@ -402,6 +433,15 @@ struct App {
     void openFile(const string &path) {
         if (!load(path)) { say("Cannot open " + path); return; }
         if (csv.buf) csv.more();
+#ifdef __EMSCRIPTEN__
+        if (x.got.flags & 2) {
+            csv.finish();
+            B.path = x.got.as.empty() ? "" : "/files/" + x.got.as;
+            B.lossy = x.got.flags & 4;
+            touch();
+        }
+        x.opened();
+#endif
         owner = owner && !clipText.empty();
         clip.clear();
         reset();
@@ -671,7 +711,12 @@ struct App {
         say("No matches for \"" + needle + "\"");
     }
 
-    void askFor(Act a, const string &s = "") { commit(); prompt = a; ask.set(s, a != Open); pickItem = -1; refresh(); }
+    void askFor(Act a, string s = "") {
+        commit();
+#ifdef __EMSCRIPTEN__
+        if (a == SaveAs) s = s.substr(s.rfind('/') + 1);
+#endif
+        prompt = a; ask.set(s, a != Open); pickItem = -1; refresh(); }
     string folder() {
         char d[PATH_MAX];
         size_t s = B.path.rfind('/');
@@ -704,6 +749,9 @@ struct App {
         if (a == Open && access(s.c_str(), R_OK)) { say("Cannot open " + s); return; }
         if (a == SaveAs) {
             if (s.empty()) return;
+#ifdef __EMSCRIPTEN__
+            s = "/files/" + s.substr(s.rfind('/') + 1);
+#endif
             if (isOds(s)) { say("Rulo opens .ods files but saves them as .xlsx"); return; }
             if (s.rfind('.') == string::npos || s.rfind('.') < s.rfind('/') + 1) s += B.sheets.size() > 1 ? ".xlsx" : ".csv";
             if (s != B.path && !access(s.c_str(), F_OK) && !confirm(SaveAs, "Replace this file?", "A file with that name already exists.")) return;
@@ -750,7 +798,16 @@ struct App {
         int nr = r1() - r0() + 1, nc = c1() - c0() + 1;
         switch (a) {
         case New: if (!leave(New)) break; reap(true); blank(); reset(); say(""); break;
-        case Open: if (!leave(Open)) break; reap(true); askFor(Open, folder()); break;
+        case Open:
+            if (!leave(Open)) break;
+            reap(true);
+#ifdef __EMSCRIPTEN__
+            if (x.waiting()) openFile(x.file());
+            else x.pick();
+#else
+            askFor(Open, folder());
+#endif
+            break;
         case Save:
             if (B.path.empty()) askFor(SaveAs, folder());
             else if (isOds(B.path) || (B.sheets.size() > 1 && !isXlsx(B.path))) {
@@ -819,12 +876,30 @@ struct App {
         case ZoomIn: setZoom(zoom + .1f); break;
         case ZoomOut: setZoom(zoom - .1f); break;
         case ZoomReset: setZoom(1); break;
-        case MainMenu: menu = {{"Open", "Ctrl+O", Open}, {"Save", "Ctrl+S", Save}, {"Save as", "Ctrl+Shift+S", SaveAs}, {"-Find", "Ctrl+F", Find}, {frozen() ? "Unfreeze first row" : "Freeze first row", "", Freeze}, {"-Settings", "Ctrl+,", Settings}, {"Shortcuts", "F1", Help}, {"Assistant", "Ctrl+J", Assistant}}; menuPick = -1; break;
+        case MainMenu: menu = {{"Open", "Ctrl+O", Open}, {"Save", "Ctrl+S", Save}, {"Save as", "Ctrl+Shift+S", SaveAs}, {"-Find", "Ctrl+F", Find}, {frozen() ? "Unfreeze first row" : "Freeze first row", "", Freeze}, {"-Settings", "Ctrl+,", Settings}, {"Shortcuts", "F1", Help}, {"Assistant", "Ctrl+J", Assistant}}; menuPick = -1;
+#ifdef __EMSCRIPTEN__
+            if (known = x.recent(); !known.empty()) menu.insert(menu.begin() + 1, {"Open recent", "", Recent});
+#endif
+            break;
+#ifdef __EMSCRIPTEN__
+        case Recent:
+            menu.clear();
+            for (auto &k : known) menu.push_back({k.name.c_str(), k.hint.c_str(), PickRecent});
+            menu.push_back({"-Clear list", "", PickRecent});
+            menuPick = -1;
+            break;
+        case PickRecent: x.recall(chosen < (int)known.size() ? known[chosen].id : ""); break;
+        case Recover: x.recall(known[0].id); break;
+#endif
         case FormatMenu: menu = {{"Automatic", "1234.5", AsGeneral}, {"Number", "1,234.50", AsNumber}, {"Currency", "$1,234.50", AsMoney}, {"Percent", "12.50%", AsPercent}, {"Date", "2026-12-28", AsDate}, {"-More decimals", "", MoreDec}, {"Fewer decimals", "", LessDec}}; menuPick = -1; break;
         case StyleMenu: menu = {{"Bold", "Ctrl+B", BoldText}, {"Italic", "Ctrl+I", ItalicText}, {"Underline", "Ctrl+U", UnderlineText}, {"Strikethrough", "", StrikeText}, {"-Left", "", AlignLeft}, {"Center", "", AlignCenter}, {"Right", "", AlignRight}}; menuPick = -1; break;
         case Assistant: chat = typing = !chat; if (chat) reveal(r, c); break;
         case AgentMenu:
-            menu = {{"Claude Code", "CLI", UseClaude}, {"Codex", "CLI", UseCodex}, {"Anthropic API", "Key", UseAnthropic}, {"OpenAI API", "Key", UseOpenAI}, {"-Web search", agent.web ? "On" : "Off", WebSearch}};
+            menu = {
+#ifndef __EMSCRIPTEN__
+                {"Claude Code", "CLI", UseClaude}, {"Codex", "CLI", UseCodex},
+#endif
+                {"Anthropic API", "Key", UseAnthropic}, {"OpenAI API", "Key", UseOpenAI}, {"-Web search", agent.web ? "On" : "Off", WebSearch}};
             if (agent.api()) menu.insert(menu.end(), {{"-API key", "", ApiKey}, {"API address", "", Address}});
             menuPick = -1;
             break;
@@ -1684,6 +1759,9 @@ struct App {
     }
     bool service() {
         bool any = live.serve([&](const string &n, const Json &a, bool &ok) { return onTool(n, a, ok); });
+#ifdef __EMSCRIPTEN__
+        any |= x.serve([&](const string &n, const Json &a, bool &ok) { return onTool(n, a, ok); });
+#endif
         any |= agent.pump();
         if (check.pid && check.pump()) { check.finish(); string v = parseJson(check.out)["tag_name"].s; if (newer(v, RULO_VERSION)) fresh = v; any = true; }
         if (install.pid && install.pump()) { string e = install.out; bool ok = !install.finish(); say(ok ? "Updated to " + fresh + ". Restart Rulo to use it" : e.substr(0, e.find('\n'))); fresh.clear(); any = true; }
@@ -1765,7 +1843,9 @@ struct App {
         if ((i = choice(right, row(2, "Text size"), {"Small", "Normal", "Large", "Huge"}, cur)) >= 0) { setZoom(sizes[i]); changed = true; }
         if ((i = choice(right, row(3, "Grid lines"), {"Show", "Hide"}, !gridLines)) >= 0) set(gridLines, i == 0);
         if ((i = choice(right, row(4, "Keep first row visible"), {"On", "Off"}, !header)) >= 0) { set(header, i == 0); frozen() = header; top = 0; }
+#ifndef __EMSCRIPTEN__
         if ((i = choice(right, row(5, "Check for updates"), {"Daily", "Never"}, !updates)) >= 0) set(updates, i == 0);
+#endif
         text(ax + p(24), ay + h - p(44), "Autosave writes to files that already have a name.", t.muted, 0, right);
         if (changed) { keep(); again = true; }
         if (clickX >= 0 && !hit(ax, ay, w, h)) { settings = false; again = true; }
@@ -1778,7 +1858,7 @@ struct App {
         popup(ax, ay, w, h);
         text(ax + p(24), ay + p(22), question, t.text, 0, ax + w, true);
         text(ax + p(24), ay + p(50), detail, t.muted, 0, ax + w - p(10));
-        const char *yes = unsaved ? "Save" : asking == DeleteSheet ? "Delete" : "Replace", *labels[] = {yes, unsaved ? "Don't save" : nullptr, "Cancel"};
+        const char *yes = unsaved ? "Save" : asking == DeleteSheet ? "Delete" : asking == Recover ? "Recover" : "Replace", *labels[] = {yes, unsaved ? "Don't save" : nullptr, "Cancel"};
         for (int i = 0; i < 3; i++) {
             if (!labels[i]) continue;
             int k = textW(labels[i]) + p(28), y = ay + h - p(50);
@@ -1794,7 +1874,11 @@ struct App {
             {"Type or F2", "Edit cell"}, {"=", "Start a formula, then click cells to insert them"}, {"Enter / Tab", "Confirm and move down / right"}, {"Esc", "Cancel"},
             {"Ctrl+Arrows", "Jump to the edge of the data"}, {"Shift+Arrows", "Extend selection"}, {"Ctrl+G", "Go to cell"}, {"Ctrl+F, F3", "Find, find next"},
             {"Ctrl+Shift+L", "Filter by the current column"}, {"Ctrl+D", "Fill down (or drag the corner dot)"}, {"Ctrl+B, I, U", "Bold, italic, underline"}, {"Ctrl+Z, Ctrl+Y", "Undo, redo"},
-            {"Ctrl+O, Ctrl+N", "Open, new"}, {"Ctrl+S, Ctrl+Shift+S", "Save, save as"}, {"Ctrl+PgUp / PgDn", "Previous / next sheet"}, {"Ctrl + / - / 0", "Zoom"}, {"Ctrl+,", "Settings"}, {"Ctrl+T", "Light / dark mode"}, {"Ctrl+Q", "Quit"}};
+            {"Ctrl+O, Ctrl+N", "Open, new"}, {"Ctrl+S, Ctrl+Shift+S", "Save, save as"}, {"Ctrl+PgUp / PgDn", "Previous / next sheet"}, {"Ctrl + / - / 0", "Zoom"}, {"Ctrl+,", "Settings"}, {"Ctrl+T", "Light / dark mode"},
+#ifndef __EMSCRIPTEN__
+            {"Ctrl+Q", "Quit"}
+#endif
+        };
         int w = p(520), n = std::size(rows), h = n * p(26) + p(50), ax = std::max(0, (x.w - w) / 2), ay = std::max(0, (x.h - h) / 2);
         popup(ax, ay, w, h);
         text(ax + p(20), ay + p(14), "Keyboard shortcuts", t.accent, 0, 1 << 30, true);
@@ -2071,6 +2155,11 @@ struct App {
         else if (type == 31 || type == 28) { if (auto s = x.receive(e)) s->empty() ? say("Nothing to paste") : pasted(std::move(*s)); }
         else if (type == 33 && x.closing(e)) act(Quit);
         else if (type == 34) x.loadKeys();
+#ifdef __EMSCRIPTEN__
+        else if (type == 126) { if (e.b[1]) act(Open); else openFile(x.file()); }
+        else if (type == 125) say("Cannot open that file");
+        else if (type == 123 && !asking) { known = x.recent(); if (!known.empty()) confirm(Recover, "Recover your unsaved changes?", (known[0].name + " was open when Rulo closed.").c_str()); }
+#endif
 #ifdef __APPLE__
         else if (type == 126) {
             string f = std::move(x.files.front());
@@ -2097,6 +2186,10 @@ struct App {
         updates = option("updates") != "0";
         agent.kind = std::clamp(atoi(option("agent").c_str()), 0, 3);
         agent.model = option("model"), agent.effort = option("effort"), agent.web = option("web") == "1", agent.url = option("address");
+#ifdef __EMSCRIPTEN__
+        updates = false;
+        agent.kind = std::max<int>(agent.kind, Agent::Anthropic);
+#endif
         agent.home = config().substr(0, config().rfind('/'));
         agent.run = [this](const string &n, const Json &a, bool &ok) { return onTool(n, a, ok); };
         base = std::clamp(x.dpi(), 1.f, 4.f);
@@ -2119,6 +2212,9 @@ struct App {
             Event e;
             bool any = false;
             int wait = tick();
+#ifdef __EMSCRIPTEN__
+            if (int d = draft(); d >= 0 && (wait < 0 || d < wait)) wait = d;
+#endif
             x.also = {live.fd, agent.job.fd, check.fd, install.fd};
             bool pulse = chat && agent.busy();
             if (pulse && (wait < 0 || wait > 100)) wait = 100;

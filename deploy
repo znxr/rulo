@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+rm -rf dist
+mkdir dist
+cp -r web dist/app
+cat > dist/_headers <<'H'
+/app/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  X-Content-Type-Options: nosniff
+H
+npx --yes wrangler deploy

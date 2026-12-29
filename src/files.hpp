@@ -109,7 +109,7 @@ struct Csv {
         eof = false;
         have = at = 0;
         regular = S_ISREG(st.st_mode) && st.st_size > 0 && !lseek(fd, 0, SEEK_CUR);
-        cap = regular ? st.st_size : size_t(1) << 36;
+        cap = regular ? st.st_size : size_t(1) << (sizeof(size_t) > 4 ? 36 : 20);
         buf = (char *)mmap(nullptr, cap + 64, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (buf == MAP_FAILED) { eof = true; return false; }
         if (regular) commit(buf, cap + 64);

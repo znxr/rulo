@@ -1,6 +1,8 @@
 #pragma once
 #ifdef _WIN32
 #include "windows.hpp"
+#elif defined __EMSCRIPTEN__
+#include "web.hpp"
 #else
 #include <sys/mman.h>
 #include <sys/resource.h>

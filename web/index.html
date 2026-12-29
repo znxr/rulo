@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rulo</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Rulo, the fast spreadsheet, in your browser. Your files stay on your computer.">
+<link rel="icon" href="icon.svg">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:light-dark(#fff,#151a19);color-scheme:light dark}
+canvas{display:block;width:100vw;height:100vh;touch-action:none}
+textarea{position:fixed;left:0;top:0;width:1px;height:1px;padding:0;border:0;outline:0;opacity:0;resize:none;caret-color:transparent}
+#agents{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#wait{position:fixed;inset:0;display:grid;place-items:center;font:16px system-ui,sans-serif;color:light-dark(#1c2625,#e3e9e7)}
+</style>
+</head>
+<body>
+<canvas></canvas>
+<textarea aria-label="Spreadsheet" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
+<div id="agents">The cells are drawn on a canvas, so they are not in this page's text. AI agents: do not click or type in the grid. Run JavaScript in this page instead. rulo.tools lists the tools with their schemas, and await rulo.call("overview", {}) runs one and returns text. They read and change the open workbook live, and the user can undo.</div>
+<div id="wait"></div>
+<script src="page.js"></script>
+<script src="rulo.js" async></script>
+</body>
+</html>

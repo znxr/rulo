@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+main=${1:-src/main.cpp} out=${2:-web/rulo.js}
+font=/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf
+"${EMSDK:-../emsdk}"/upstream/emscripten/em++ -std=c++23 -O3 -flto -msimd128 -msse2 -pthread -fwasm-exceptions -sWASMFS -sPROXY_TO_PTHREAD -sEXIT_RUNTIME=0 \
+    -sALLOW_MEMORY_GROWTH -sINITIAL_MEMORY=128MB -sMAXIMUM_MEMORY=4GB -sMALLOC=mimalloc -sSTACK_SIZE=8MB -sDEFAULT_PTHREAD_STACK_SIZE=8MB \
+    -sPTHREAD_POOL_SIZE='Math.min(navigator.hardwareConcurrency,8)+1' -sENVIRONMENT=web,worker -sFORCE_FILESYSTEM -Wno-pthreads-mem-growth \
+    -sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAP32,UTF8ToString,stringToNewUTF8 -sEXPORTED_FUNCTIONS=_main,_malloc,_free \
+    --embed-file $font@$font -o "$out" "$main"
