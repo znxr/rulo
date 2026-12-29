@@ -6,7 +6,7 @@ What changes in each version of Rulo, written for the people who use it. The new
 
 ### New
 
-- Linux packages: `.deb` for Debian and Ubuntu, `.rpm` for Fedora, and an AppImage for the rest. The `.deb` and `.rpm` add Rulo and its icon to the applications menu.
+- Linux packages: `.deb` for Debian and Ubuntu, `.rpm` for Fedora, and an AppImage for the rest. The `.deb` and `.rpm` add Rulo and its icon to the applications menu, and all three update from the Update button.
 - The window has its icon on Linux.
 
 ## [0.1.0] - 2026-12-28

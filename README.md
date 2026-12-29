@@ -35,8 +35,8 @@ whole app is one executable of less than 2 MB.
 | Windows 11 (x64) | [`rulo-windows-x86_64.exe`](https://github.com/znxr/rulo/releases/latest/download/rulo-windows-x86_64.exe) |
 
 Rulo looks for a new version once a day and tells you when there is one. It installs it only when you
-click, after checking the SHA-256 of the download. The `.deb` and `.rpm` do not replace themselves: download
-the new one and install it the same way.
+click, after checking the SHA-256 of the download. If you installed
+the `.deb` or `.rpm`, your system asks for your password first.
 
 **Linux.** It needs X11 or XWayland, which every common desktop has. The `.deb` and `.rpm` add Rulo to your
 applications menu:
