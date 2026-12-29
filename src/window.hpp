@@ -58,7 +58,8 @@ struct App {
     Theme t = light;
     bool isDark = false;
     float scale = 1, zoom = 1, ui = 1, gs = 1;
-    bool fingers = false, grabbed = false, keys = false, smart = false, fromDeck = false;
+    bool fingers = false, grabbed = false, keys = false, smart = false, fromDeck = false, onTabs = false;
+    int tabX = 0, tabSeen = -1;
     int ox = 0, oy = 0;
     vector<u32> px;
     std::deque<Font> fonts;
@@ -818,6 +819,7 @@ struct App {
         if (grabbed || asking || settings || help || palette || smart) return;
         if (!menu.empty()) { if (menuH() > x.h) menuY -= dy; return; }
         if (chat && mx >= x.w - side() && my >= bar()) { scrollChat(-dy); return; }
+        if (onTabs) { tabX += dx; return; }
         int rh = rowH(), last = filtered ? std::max(0, rowCount() - 1 - frozen()) : std::max(top, rowCount() + 100 - rowsShown());
         i64 at = std::clamp<i64>(i64(top) * rh + oy + dy, 0, i64(last) * rh);
         top = at / rh, oy = at % rh;
@@ -1791,14 +1793,24 @@ struct App {
         rect(0, fy, x.w, fh, t.bg);
         bool pad = fingers && (editing || keys);
         int first = 0, room = fingers ? x.w - p(92) : x.w / 2, ty = fy + (fh - p(24)) / 2;
-        for (int w = 0, s = B.cur; s >= 0; s--) if ((w += textW(B.sheets[s].name) + p(24)) > room / (1 + fingers) && s < B.cur) { first = s + 1; break; }
+        for (int w = 0, s = B.cur; !fingers && s >= 0; s--) if ((w += textW(B.sheets[s].name) + p(24)) > room && s < B.cur) { first = s + 1; break; }
+        int farX = clickX;
+        if (fingers) {
+            int all = at + textW("+") + p(24), a = 0, b = 0;
+            for (int s = 0; s < (int)B.sheets.size(); s++) { int w = textW(B.sheets[s].name) + p(24); if (s == B.cur) a = all - textW("+") - p(24), b = a + w; all += w; }
+            if (std::exchange(tabSeen, B.cur) != B.cur) tabX = std::min(std::max(tabX, b + p(48) - room), a - p(48));
+            tabX = std::clamp(tabX, 0, std::max(0, all - room));
+            at -= tabX;
+            if (clickY >= fy && clickX >= room) clickX = -1;
+        }
         for (int s = first; s < (int)B.sheets.size() && at < room && !pad; s++) {
             int from = at;
-            bool alt = altX >= 0 && altY >= fy;
+            bool alt = altX >= 0 && altY >= fy && (!fingers || altX < room);
             if (button(at, ty, B.sheets[s].name.c_str(), s == B.cur)) { if (clicks > 1) act(RenameSheet); else if (s != B.cur) go(s); }
             if (alt && altX >= from && altX < at) { if (s != B.cur) go(s); menu = {{"Rename", "", RenameSheet}, {"Delete", "", DeleteSheet}}; menuX = from; menuY = fy - menuH(); menuPick = -1; }
         }
         if (!pad && at < room && button(at, ty, "+")) act(AddSheet);
+        if (fingers && farX >= room) clickX = farX;
         altX = altY = -1;
         summary();
         string foot = csv.buf ? "Loading " + std::to_string(B.sheets[0].rows.size()) + " rows..." : sumText;
@@ -2466,10 +2478,10 @@ struct App {
         else if (type == 120) pan(e.at<i16>(24), e.at<i16>(26));
         else if (type == 121) {
             mx = e.at<i16>(24), my = e.at<i16>(26);
-            if (!e.b[1]) { hold(); web.held = grabbed; }
+            if (!e.b[1]) { onTabs = my >= footY(); hold(); web.held = grabbed; }
             else { if (drag != Idle) release(); if (!inGrid(my) || !menu.empty() || chat || palette || smart) mx = my = -1; }
         }
-        else if (type == 122) { mx = e.at<i16>(24), my = e.at<i16>(26); if (u32 f = e.at<u32>(8)) pinch(f / 65536.f); else keep(); }
+        else if (type == 122) { onTabs = false; mx = e.at<i16>(24), my = e.at<i16>(26); if (u32 f = e.at<u32>(8)) pinch(f / 65536.f); else keep(); }
         else if (type == 126) { if (e.b[1]) act(Open); else openFile(x.file()); }
         else if (type == 125) say("Cannot open that file");
         else if (type == 123 && !asking) { known = x.recent(); if (!known.empty()) confirm(Recover, "Recover your unsaved changes?", (known[0].name + " was open when Rulo closed.").c_str()); }
